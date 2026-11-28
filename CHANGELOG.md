@@ -4,6 +4,10 @@ All notable changes to the DragonOrigin knowledge base are documented in this fi
 
 ## [2026-11] - 2026-11-29
 
+### Added
+
+- **LLVM 编译器分析补全** — 并入独立的 `LLVM_Compiler_Analysis` 长文（原文 3151 行）：新增 SROA、SLPVectorizer、Inliner、LICM、LoopStrengthReduce、其他重要 Pass 六个小节，以及优化流水线结构、汇编编译与 MC 层、TableGen 与目标描述、DWARF 5 标准实现、源码级调试机制、代码组织与模块关系、专业术语表、参考资源详解；同时把原文重复的 `### 6.` 编号理顺为 6–11，并沿用前半部分不带分隔线的排版。原文结尾的「学习路径建议」按要求未收录
+
 ### Changed
 
 - **仓库结构重排** — 从 Logseq 图谱改为普通 Markdown 知识库：扁平 `pages/` 换成「领域 → 小类」两级目录，48 篇笔记按 7 个领域、21 个小类重新归档
