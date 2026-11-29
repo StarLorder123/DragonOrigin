@@ -24,7 +24,7 @@ DragonOrigin/
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
 - **前端与构建**：React、Vue、Webpack、gulp
 - **编辑器与 IDE**：VSCode 源码解析、Electron、Markdown 编辑器、Web Shell、调试器（LLDB、Codelldb、嵌入式 IDE 可观测性）
-- **编译与工具链**：编译原理、LLVM 架构与核心优化 Pass
+- **编译与工具链**：编译原理、LLVM 架构、核心优化 Pass 与 Clang/LLD/MLIR 等子项目
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
 - **后端与工程**：高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式

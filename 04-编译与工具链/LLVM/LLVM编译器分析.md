@@ -2734,6 +2734,1122 @@ LLVM 支持内联函数的调试信息，使用 `DW_AT_inline` 属性：
 └─────────────────────────────────────────────────────────────┘
 ```
 
+## LLVM 子项目概览
+
+LLVM 项目是一个庞大的编译器基础设施生态系统，包含多个相互协作的子项目：
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         LLVM 项目生态系统                                │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐   │
+│  │   Clang     │  │    LLD      │  │   MLIR      │  │   LLDB      │   │
+│  │  (前端)     │  │  (链接器)   │  │  (多层IR)   │  │  (调试器)   │   │
+│  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘   │
+│                                                                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐   │
+│  │ compiler-rt │  │   Polly     │  │    BOLT     │  │   Flang     │   │
+│  │ (运行时库)  │  │ (多面体优化)│  │(二进制优化) │  │ (Fortran)   │   │
+│  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘   │
+│                                                                         │
+│  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐   │
+│  │   libcxx    │  │    libc     │  │   OpenMP    │  │    LTO      │   │
+│  │ (C++标准库) │  │ (C标准库)   │  │ (并行支持)  │  │ (链接时优化)│   │
+│  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘   │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+## Clang 前端
+
+### 概述
+
+Clang 是 LLVM 项目的 C/C++/Objective-C 前端，负责将源代码编译为 LLVM IR。
+
+**位置**: `clang/`
+
+### 核心架构
+
+```
+源代码 (.c/.cpp/.m)
+       │
+       ▼
+┌──────────────────┐
+│     词法分析     │  clang/lib/Lex/
+│    (Lexer)       │  - Preprocessing
+│                  │  - Tokenization
+└────────┬─────────┘
+         │ Tokens
+         ▼
+┌──────────────────┐
+│     语法分析     │  clang/lib/Parse/
+│    (Parser)      │  - Recursive descent
+│                  │  - AST 构建
+└────────┬─────────┘
+         │ AST
+         ▼
+┌──────────────────┐
+│     语义分析     │  clang/lib/Sema/
+│    (Sema)        │  - Type checking
+│                  │  - Name resolution
+│                  │  - Template instantiation
+└────────┬─────────┘
+         │ 注解的 AST
+         ▼
+┌──────────────────┐
+│     代码生成     │  clang/lib/CodeGen/
+│   (CodeGen)      │  - AST → LLVM IR
+│                  │  - CGBuilder
+└────────┬─────────┘
+         │ LLVM IR
+         ▼
+    LLVM 优化和后端
+```
+
+### 关键模块详解
+
+| 模块 | 位置 | 功能 | 关键文件 |
+|------|------|------|----------|
+| **Lex** | `clang/lib/Lex/` | 词法分析、预处理 | `Lexer.cpp`, `Preprocessor.cpp`, `HeaderSearch.cpp` |
+| **Parse** | `clang/lib/Parse/` | 语法分析、AST 构建 | `Parser.cpp`, `ParseAST.cpp`, `ParseTemplate.cpp` |
+| **Sema** | `clang/lib/Sema/` | 语义分析、类型检查 | `Sema.cpp`, `SemaDecl.cpp`, `SemaExpr.cpp`, `SemaTemplate.cpp` |
+| **CodeGen** | `clang/lib/CodeGen/` | LLVM IR 生成 | `CodeGenModule.cpp`, `CodeGenFunction.cpp`, `CGDebugInfo.cpp` |
+| **AST** | `clang/lib/AST/` | AST 节点定义和操作 | `Decl.cpp`, `Stmt.cpp`, `Type.cpp`, `Expr.cpp` |
+| **Basic** | `clang/lib/Basic/` | 基础数据结构和工具 | `SourceManager.cpp`, `FileManager.cpp` |
+| **Driver** | `clang/lib/Driver/` | 编译器驱动、命令行处理 | `Driver.cpp`, `ToolChains/` |
+| **Frontend** | `clang/lib/Frontend/` | 前端协调 | `CompilerInstance.cpp`, `FrontendActions.cpp` |
+| **Serialization** | `clang/lib/Serialization/` | AST 序列化和模块 | `ASTReader.cpp`, `ASTWriter.cpp` |
+
+### 关键算法
+
+- **递归下降解析**: Clang 使用递归下降解析器处理 C/C++ 的复杂语法
+- **模板两阶段查找**: 实现 C++ 模板的名称查找规则
+- **重载决议**: C++ 最复杂的算法之一，处理函数重载匹配
+- **常量折叠和表达式求值**: 在编译时计算常量表达式
+
+### 核心类
+
+```cpp
+// AST 节点基类
+class Decl {
+  // 声明节点（函数、变量、类等）
+};
+
+class Stmt {
+  // 语句节点（if、for、return 等）
+};
+
+class Type {
+  // 类型节点（int、struct、pointer 等）
+};
+
+class Expr : public Stmt {
+  // 表达式节点（二元操作、函数调用等）
+};
+
+// 语义分析器
+class Sema {
+  // 类型检查
+  bool CheckUnaryExprConversion(Expr *E, ...);
+
+  // 名称查找
+  LookupResult LookupName(LookupResult &R, Scope *S);
+
+  // 模板实例化
+  void InstantiateFunctionDefinition(...);
+};
+
+// 代码生成器
+class CodeGenFunction {
+  // 生成函数体
+  void GenerateCode(CodeGenModule &CGM, ...);
+
+  // 生成表达式
+  llvm::Value *EmitExpr(const Expr *E, ...);
+
+  // 生成语句
+  void EmitStmt(const Stmt *S);
+};
+```
+
+### Clang 工具
+
+| 工具 | 功能 |
+|------|------|
+| `clang` | C/C++/Objective-C 编译器 |
+| `clang++` | C++ 编译器 |
+| `clang-cl` | MSVC 兼容编译器 |
+| `clang-format` | 代码格式化工具 |
+| `clang-tidy` | 代码检查和修复工具 |
+| `clang-query` | AST 查询工具 |
+| `clangd` | 语言服务器 |
+
+## LLD 链接器
+
+### 概述
+
+LLD 是 LLVM 项目的链接器，支持多种目标格式。
+
+**位置**: `lld/`
+
+### 支持的格式
+
+| 格式 | 目录 | 说明 | 关键文件 |
+|------|------|------|----------|
+| **ELF** | `lld/ELF/` | Linux/Unix 目标格式 | `Writer.cpp`, `SymbolTable.cpp`, `ICF.cpp`, `Relocations.cpp` |
+| **COFF** | `lld/COFF/` | Windows PE/COFF 格式 | `Writer.cpp`, `PDB.cpp`, `DLL.cpp` |
+| **MachO** | `lld/MachO/` | macOS/iOS 目标格式 | `Writer.cpp`, `ExportTrie.cpp`, `ObjC.cpp` |
+| **Wasm** | `lld/Wasm/` | WebAssembly 格式 | `Writer.cpp`, `InputFiles.cpp` |
+
+**ELF 链接器关键源文件**:
+
+| 文件 | 功能 |
+|------|------|
+| `Writer.cpp` | 输出文件生成、节布局 |
+| `SymbolTable.cpp` | 符号表管理和解析 |
+| `InputFiles.cpp` | 输入目标文件处理 |
+| `Relocations.cpp` | 重定位计算 |
+| `ICF.cpp` | 相同代码折叠优化 |
+| `LinkerScript.cpp` | 链接脚本解析 |
+| `MarkLive.cpp` | 垃圾回收（`--gc-sections`） |
+| `Thunks.cpp` | Thunk 生成（长跳转） |
+| `CallGraphSort.cpp` | 调用图排序优化 |
+
+**Common 通用组件**:
+- `CommonLinkerContext.cpp` - 链接上下文
+- `Parallel.cpp` - 并行处理支持
+- `DWARF.cpp` - DWARF 调试信息处理
+
+### 链接流程
+
+```
+目标文件 (.o/.obj)
+       │
+       ▼
+┌──────────────────┐
+│     解析         │  读取目标文件
+│   (Parsing)      │  解析符号、节、重定位
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│     符号解析     │  解析符号引用
+│ (Symbol Resolve) │  处理弱符号、COMMON
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│     布局         │  确定节的地址
+│   (Layout)       │  对齐、填充
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│     重定位       │  解析重定位
+│ (Relocations)    │  计算最终地址
+└────────┬─────────┘
+         │
+         ▼
+┌──────────────────┐
+│     写入         │  生成输出文件
+│   (Writing)      │  写入头、节、符号表
+└────────┬─────────┘
+         │
+         ▼
+    可执行文件/共享库
+```
+
+### 关键特性
+
+- **链接时优化 (LTO)**: 与 LLVM 集成进行跨模块优化
+- **增量链接**: 支持快速增量构建
+- **响应文件**: 支持长命令行
+- **脚本**: 支持链接器脚本
+- **符号版本控制**: 支持 GNU 和 Sun 风格
+
+### ICF 相同代码折叠算法
+
+ICF（Identical Code Folding）是 LLD 的重要优化，用于合并相同的代码以减小二进制体积：
+
+```
+1. 哈希分组
+   └─ 使用节区内容的哈希值进行初步分组
+
+2. 内容比较
+   └─ 比较节区数据和重定位信息
+
+3. 迭代细化
+   └─ 根据重定位目标的分组不断细化等价类
+   └─ 直到等价类不再变化（不动点）
+
+4. 合并
+   └─ 将相同内容的节区合并，只保留一份
+```
+
+**并行处理**: LLD 广泛使用并行算法加速链接过程（`lld/Common/Parallel.cpp`）
+
+### 核心类
+
+```cpp
+// ELF 链接器
+class Writer {
+  // 写入 ELF 文件
+  void write();
+
+  // 布局节
+  void assignAddresses();
+
+  // 解析重定位
+  void scanRelocations();
+};
+
+// 符号表
+class SymbolTable {
+  // 添加符号
+  void addFile(ObjectFile *File);
+
+  // 查找符号
+  Symbol *find(StringRef Name);
+
+  // 解析符号
+  void resolve();
+};
+
+// 输入节
+class InputSection {
+  // 节数据
+  ArrayRef<uint8_t> Data;
+
+  // 重定位
+  ArrayRef<RelTy> Relocations;
+
+  // 输出节
+  OutputSection *OutSec;
+};
+```
+
+## MLIR 多层次中间表示
+
+### 概述
+
+MLIR (Multi-Level Intermediate Representation) 是 LLVM 的子项目，提供多层次 IR 的基础设施。
+
+**位置**: `mlir/`
+
+### 设计理念
+
+传统的编译器通常使用单一层次的 IR，而 MLIR 支持多个抽象层次的 IR 共存：
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    MLIR 多层次 IR                            │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  高层次                                                    │
+│  ┌─────────────────────────────────────────────────────┐   │
+│  │  TensorFlow Graph / Affine Loop Nest                │   │
+│  │  - 高级语义                                         │   │
+│  │  - 领域特定优化                                     │   │
+│  └─────────────────────────────────────────────────────┘   │
+│                         ↓  lowering                         │
+│  中层次                                                    │
+│  ┌─────────────────────────────────────────────────────┐   │
+│  │  Loop / Vector / MemRef                             │   │
+│  │  - 循环优化                                         │   │
+│  │  - 向量化                                           │   │
+│  └─────────────────────────────────────────────────────┘   │
+│                         ↓  lowering                         │
+│  低层次                                                    │
+│  ┌─────────────────────────────────────────────────────┐   │
+│  │  LLVM Dialect / Standard Dialect                    │   │
+│  │  - 接近硬件                                         │   │
+│  │  - 可转换为 LLVM IR                                 │   │
+│  └─────────────────────────────────────────────────────┘   │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 核心概念
+
+| 概念 | 说明 |
+|------|------|
+| **Dialect** | 方言，定义一组操作和类型 |
+| **Operation** | 操作，IR 的基本节点 |
+| **Value** | 操作产生的结果（SSA 值） |
+| **Type** | 类型系统 |
+| **Attribute** | 属性，编译时常量 |
+| **Block** | 基本块，操作的序列 |
+| **Region** | 区域，Block 的集合（支持嵌套） |
+
+### 源码组织
+
+**MLIR 核心 IR 实现** (`mlir/lib/IR/`):
+
+| 文件 | 功能 |
+|------|------|
+| `Operation.cpp` | 操作（指令）抽象 |
+| `Block.cpp` | 基本块 |
+| `Region.cpp` | 区域（支持嵌套） |
+| `MLIRContext.cpp` | 全局上下文 |
+| `Types.cpp` | 类型系统 |
+| `Attributes.cpp` | 属性系统 |
+| `AffineMap.cpp` | 仿射映射（多面体优化基础） |
+
+**主要 Dialect** (`mlir/lib/Dialect/`):
+
+| Dialect | 功能 |
+|---------|------|
+| `Affine/` | 仿射循环方言 |
+| `LLVMIR/` | LLVM IR 方言 |
+| `Func/` | 函数方言 |
+| `MemRef/` | 内存引用方言 |
+| `Tensor/` | 张量方言 |
+| `SCF/` | 结构化控制流方言 |
+| `Linalg/` | 线性代数方言 |
+| `GPU/` | GPU 方言 |
+| `Arith/` | 算术方言 |
+
+**其他关键目录**:
+- `mlir/lib/Transforms/` - 变换 Pass
+- `mlir/lib/Conversion/` - 方言间转换
+- `mlir/lib/Pass/` - Pass 基础设施
+
+### 核心设计理念
+
+- **可扩展性**: 支持自定义操作、类型、属性
+- **多层次**: 从高层抽象到底层硬件的多级表示
+- **方言系统**: 不同抽象层次使用不同方言
+- **可组合性**: 支持操作的嵌套和组合
+
+### Dialect 示例
+
+```mlir
+// Affine 方言（循环优化）
+func @matmul(%A: memref<?x?xf32>, %B: memref<?x?xf32>, %C: memref<?x?xf32>) {
+  affine.for %i = 0 to %M {
+    affine.for %j = 0 to %N {
+      affine.for %k = 0 to %K {
+        %a = affine.load %A[%i, %k] : memref<?x?xf32>
+        %b = affine.load %B[%k, %j] : memref<?x?xf32>
+        %c = affine.load %C[%i, %j] : memref<?x?xf32>
+        %prod = arith.mulf %a, %b : f32
+        %sum = arith.addf %c, %prod : f32
+        affine.store %sum, %C[%i, %j] : memref<?x?xf32>
+      }
+    }
+  }
+  return
+}
+
+// LLVM 方言（底层）
+func @add(%a: i32, %b: i32) -> i32 {
+  %c = llvm.add %a, %b : i32
+  llvm.return %c : i32
+}
+```
+
+### 核心类
+
+```cpp
+// MLIR 上下文
+class MLIRContext {
+  // 注册方言
+  void loadDialect<DialectT>();
+
+  // 获取方言
+  Dialect *getLoadedDialect(StringRef name);
+};
+
+// 操作
+class Operation {
+  // 操作名
+  OperationName getName();
+
+  // 操作数
+  OperandRange getOperands();
+
+  // 结果
+  ResultRange getResults();
+
+  // 属性
+  DictionaryAttr getAttrs();
+
+  // 区域
+  RegionRange getRegions();
+};
+
+// 方言
+class Dialect {
+  // 方言名
+  StringRef getNamespace();
+
+  // 注册操作
+  void registerOperations();
+
+  // 注册类型
+  void registerTypes();
+};
+
+// Pass
+class Pass {
+  // 运行 Pass
+  virtual void runOnOperation() = 0;
+};
+```
+
+### MLIR 工具
+
+| 工具 | 功能 |
+|------|------|
+| `mlir-opt` | MLIR 优化工具 |
+| `mlir-translate` | MLIR 转换工具 |
+| `mlir-tblgen` | MLIR 表生成器 |
+| `mlir-pdll` | MLIR 模式定义语言 |
+
+## Compiler-RT 运行时库
+
+### 概述
+
+Compiler-RT 提供编译器生成的底层运行时支持。
+
+**位置**: `compiler-rt/`
+
+### 主要组件
+
+| 组件 | 功能 |
+|------|------|
+| **builtins** | 底层运算（如 64 位除法） |
+| **asan** | AddressSanitizer（内存错误检测） |
+| **msan** | MemorySanitizer（未初始化内存检测） |
+| **tsan** | ThreadSanitizer（数据竞争检测） |
+| **ubsan** | UndefinedBehaviorSanitizer（未定义行为检测） |
+| **hwasan** | Hardware-assisted AddressSanitizer |
+| **cfi** | Control Flow Integrity |
+| **xray** | XRay 动态分析 |
+| **profile** | 性能分析支持 |
+| **fuzzer** | LibFuzzer 模糊测试 |
+| **safestack** | SafeStack 安全栈 |
+| **scudo** | Scudo 分配器 |
+
+### Sanitizer 工作原理
+
+#### AddressSanitizer (ASan)
+
+```c
+// 原始代码
+int buffer[10];
+buffer[10] = 42;  // 越界访问
+
+// ASan 插桩后
+int buffer[10];
+// 添加红色区域
+char redzone[32];
+// 检查访问
+if (__asan_region_is_poisoned(&buffer[10], 4)) {
+  __asan_report_store4(&buffer[10]);
+}
+buffer[10] = 42;
+```
+
+#### ThreadSanitizer (TSan)
+
+```c
+// 原始代码
+int x = 0;
+// 线程 1: x = 1;
+// 线程 2: y = x;
+
+// TSan 插桩后
+// 每个内存操作记录访问信息
+__tsan_write4(&x);  // 记录写操作
+__tsan_read4(&x);   // 记录读操作
+// 检测数据竞争
+```
+
+### 核心实现
+
+```cpp
+// ASan 运行时
+namespace __asan {
+
+// 初始化
+void AsanInit() {
+  // 初始化影子内存
+  // 设置拦截器
+}
+
+// 报告错误
+void __asan_report_error(void *pc, void *bp, void *sp,
+                         uptr addr, bool is_write, uptr access_size) {
+  // 打印错误信息
+  // 打印栈回溯
+  // 终止程序
+}
+
+// 影子内存操作
+bool __asan_address_is_poisoned(void *addr) {
+  // 检查影子内存
+}
+
+}  // namespace __asan
+```
+
+### 源码组织
+
+**Sanitizer 实现** (`compiler-rt/lib/`):
+
+| 目录 | 功能 | 关键文件 |
+|------|------|----------|
+| `asan/` | AddressSanitizer | `asan_allocator.cpp`, `asan_interceptors.cpp`, `asan_poisoning.cpp`, `asan_report.cpp`, `asan_mapping.h` |
+| `msan/` | MemorySanitizer | 未初始化内存检测 |
+| `tsan/` | ThreadSanitizer | 数据竞争检测 |
+| `ubsan/` | UndefinedBehaviorSanitizer | 未定义行为检测 |
+| `hwasan/` | HWAddressSanitizer | 硬件辅助 ASan |
+| `lsan/` | LeakSanitizer | 内存泄漏检测 |
+| `cfi/` | Control Flow Integrity | 控制流完整性 |
+| `safestack/` | SafeStack | 栈安全 |
+
+**共享基础设施** (`sanitizer_common/`):
+- 内存分配器
+- 栈回溯
+- 符号化
+- 拦截器框架
+
+**其他运行时**:
+
+| 目录 | 功能 |
+|------|------|
+| `builtins/` | 编译器内建函数（浮点/整数运算） |
+| `profile/` | 性能分析（InstrProfiling） |
+| `fuzzer/` | LibFuzzer 覆盖率引导模糊测试 |
+| `xray/` | XRay 动态追踪 |
+| `orc/` | ORC JIT 运行时 |
+| `gwp_asan/` | GWP-ASan 采样式内存错误检测 |
+
+### ASan 内存布局
+
+- **影子内存**: 每 8 字节应用内存对应 1 字节影子内存
+- **红区（Redzone）**: 检测越界访问
+- **ChunkHeader**: 记录分配信息
+
+**工作原理**:
+1. 编译器插桩（编译时）
+2. 运行时拦截内存操作
+3. 检查影子内存验证访问合法性
+4. 报告违规
+
+## BOLT 二进制优化
+
+### 概述
+
+BOLT (Binary Optimization and Layout Tool) 是 LLVM 的二进制优化工具，可以直接优化已编译的可执行文件。
+
+**位置**: `bolt/`
+
+### 工作原理
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                      BOLT 优化流程                          │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│  输入: 已编译的二进制文件                                    │
+│         │                                                   │
+│         ▼                                                   │
+│  ┌──────────────────┐                                       │
+│  │   反汇编         │  解析二进制，构建 CFG                 │
+│  └────────┬─────────┘                                       │
+│           │                                                 │
+│           ▼                                                 │
+│  ┌──────────────────┐                                       │
+│  │   分析           │  Profile 分析、热点识别               │
+│  └────────┬─────────┘                                       │
+│           │                                                 │
+│           ▼                                                 │
+│  ┌──────────────────┐                                       │
+│  │   优化           │  代码布局、热冷分离、ICF             │
+│  └────────┬─────────┘                                       │
+│           │                                                 │
+│           ▼                                                 │
+│  ┌──────────────────┐                                       │
+│  │   重写           │  生成优化后的二进制                   │
+│  └────────┬─────────┘                                       │
+│           │                                                 │
+│           ▼                                                 │
+│  输出: 优化后的二进制文件                                    │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 主要优化
+
+| 优化 | 说明 | 源文件 |
+|------|------|--------|
+| **代码布局优化** | 重新排列函数和代码块，提高缓存局部性 | `ReorderFunctions.cpp` |
+| **基本块重排序** | 基于执行频率聚类基本块 | `ReorderAlgorithm.cpp` |
+| **热冷分离** | 将热代码和冷代码分离到不同区域 | `SplitFunctions.cpp` |
+| **ICF** | Identical Code Folding，合并相同代码 | `IdenticalCodeFolding.cpp` |
+| **插桩** | 收集运行时执行信息 | `Instrumentation.cpp` |
+| **间接调用提升** | 间接调用转直接调用 | `IndirectCallPromotion.cpp` |
+| **尾部复制** | 尾部复制优化 | `TailDuplication.cpp` |
+| **栈帧优化** | 栈帧布局优化 | `FrameOptimizer.cpp` |
+
+### 关键算法
+
+**基本块重排序**:
+- 基于执行频率将基本块聚类
+- 使用算法（如 Pettis-Hansen、ext-tsp）优化代码布局
+- 最大化指令缓存命中率
+
+**函数拆分**:
+- 将函数分为热点部分和冷点部分
+- 减少代码体积，提高指令缓存利用率
+
+### 源码组织
+
+**核心数据结构** (`bolt/lib/Core/`):
+
+| 文件 | 功能 |
+|------|------|
+| `BinaryFunction.cpp` | 二进制函数表示 |
+| `BinaryBasicBlock.cpp` | 基本块表示 |
+| `BinaryContext.cpp` | 全局上下文 |
+| `BinarySection.cpp` | 节区表示 |
+| `JumpTable.cpp` | 跳转表处理 |
+| `MCPlusBuilder.cpp` | 指令构建器 |
+| `CallGraph.cpp` | 调用图 |
+
+**优化 Pass** (`bolt/lib/Passes/`):
+- `SplitFunctions.cpp` - 函数拆分
+- `ReorderFunctions.cpp` - 函数重排序
+- `ReorderAlgorithm.cpp` - 基本块重排序算法
+- `Instrumentation.cpp` - 插桩
+- `IndirectCallPromotion.cpp` - 间接调用提升
+- `IdenticalCodeFolding.cpp` - 相同代码折叠
+- `CacheMetrics.cpp` - 缓存性能分析
+- `FrameOptimizer.cpp` - 栈帧优化
+- `TailDuplication.cpp` - 尾部复制
+
+### 使用方式
+
+```bash
+# 生成 profile
+perf record -F 99 -a -g -- ./my_program
+
+# 运行 BOLT 优化
+llvm-bolt ./my_program -data=perf.data -o ./my_program.bolt \
+  -reorder-blocks=ext-tsp -reorder-functions=cdsort \
+  -split-functions -split-all-cold
+
+# 运行优化后的程序
+./my_program.bolt
+```
+
+### 核心类
+
+```cpp
+// 二进制函数
+class BinaryFunction {
+  // 函数名
+  StringRef getName();
+
+  // 基本块
+  ArrayRef<BinaryBasicBlock*> getBasicBlocks();
+
+  // CFG
+  BinaryBasicBlock *getEntryBlock();
+
+  // 优化
+  void optimize();
+};
+
+// 二进制上下文
+class BinaryContext {
+  // 所有函数
+  BinaryFunction *getBinaryFunction(StringRef Name);
+
+  // Profile 数据
+  ProfileData &getProfileData();
+};
+
+// 重写实例
+class BinaryEmitter {
+  // 发射优化后的代码
+  void emitFunction(BinaryFunction *BF);
+};
+```
+
+## Polly 多面体优化
+
+### 概述
+
+Polly 是 LLVM 的多面体优化框架，用于循环嵌套的高级优化。
+
+**位置**: `polly/`
+
+### 多面体模型
+
+多面体优化使用数学模型表示循环嵌套：
+
+```c
+// 原始代码
+for (i = 0; i < N; i++)
+  for (j = 0; j < M; j++)
+    A[i][j] = A[i-1][j] + A[i][j-1];
+
+// 多面体表示
+// 迭代域: { [i,j] : 0 <= i < N && 0 <= j < M }
+// 访问函数: A[i,j] -> { read: [i,j]; write: [i,j] }
+// 依赖关系: RAW: [i,j] -> [i+1,j], WAR: [i,j] -> [i,j+1]
+```
+
+### 优化类型
+
+| 优化 | 说明 |
+|------|------|
+| **循环交换** | 交换循环顺序，改善数据局部性 |
+| **循环融合** | 合并可融合的循环 |
+| **循环分块** | 将大循环分成小块，适配缓存 |
+| **循环并行化** | 检测并行机会 |
+| **依赖分析** | 精确的依赖分析 |
+
+### 源码组织
+
+**分析** (`polly/lib/Analysis/`):
+
+| 文件 | 功能 |
+|------|------|
+| `ScopDetection.cpp` | SCoP（静态控制部分）检测 |
+| `ScopInfo.cpp` | SCoP 信息收集 |
+| `DependenceInfo.cpp` | 数据依赖分析（使用 ISL） |
+
+**变换** (`polly/lib/Transform/`):
+
+| 文件 | 功能 |
+|------|------|
+| `ScheduleOptimizer.cpp` | 调度优化（Pluto 算法） |
+| `Canonicalization.cpp` | 规范化 |
+| `DeadCodeElimination.cpp` | 死代码消除 |
+| `DeLICM.cpp` | 循环不变量外提 |
+| `FlattenSchedule.cpp` | 调度扁平化 |
+| `MatmulOptimizer.cpp` | 矩阵乘法优化 |
+| `ZoneAlgo.cpp` | 区域算法 |
+
+**其他目录**:
+- `polly/lib/CodeGen/` - 多面体代码生成
+- `polly/lib/Exchange/` - 数据交换格式（JSON）
+
+### 关键算法
+
+**多面体模型**:
+- 使用 ISL（Integer Set Library）表示迭代空间
+- SCoP（Static Control Part）：静态控制部分
+- 依赖分析：RAW、WAR、WAW、RED（归约依赖）
+
+**Pluto 调度算法**:
+- 最大化并行性
+- 最大化可平铺性
+- 最小化数据依赖距离
+
+**优化目标**:
+- 循环并行化
+- 缓存局部性优化
+- 向量化驱动
+- 软件流水线
+
+### 使用方式
+
+```bash
+# 使用 Polly 优化
+clang -O3 -mllvm -polly -mllvm -polly-vectorizer=stripmine \
+  -mllvm -polly-tiling input.c -o output
+```
+
+## OpenMP 支持
+
+### 概述
+
+LLVM 提供完整的 OpenMP 支持，包括前端、运行时和后端。
+
+**位置**: `openmp/`
+
+### 组件
+
+| 组件 | 位置 | 功能 |
+|------|------|------|
+| **Runtime** | `openmp/runtime/` | OpenMP 运行时库 |
+| **Frontend** | `clang/lib/CodeGen/CGOpenMP*` | 前端支持 |
+| **Backend** | `llvm/lib/Transforms/IPO/OpenMPOpt*` | 后端优化 |
+
+### OpenMP 代码生成
+
+```c
+// OpenMP 源代码
+#pragma omp parallel for
+for (int i = 0; i < N; i++) {
+  A[i] = B[i] + C[i];
+}
+
+// 生成的代码（简化）
+void .omp_outlined(int *tid, int *nthreads, int *N) {
+  int lower, upper;
+  __kmpc_for_static_init_4(..., &lower, &upper, ...);
+  for (int i = lower; i <= upper; i++) {
+    A[i] = B[i] + C[i];
+  }
+  __kmpc_for_static_fini(...);
+}
+
+// 调用运行时
+__kmpc_fork_call(..., .omp_outlined, ...);
+```
+
+### 运行时函数
+
+| 函数 | 功能 |
+|------|------|
+| `__kmpc_fork_call` | 创建线程团队 |
+| `__kmpc_for_static_init_*` | 初始化静态循环调度 |
+| `__kmpc_barrier` | 屏障同步 |
+| `__kmpc_critical` | 临界区 |
+| `__kmpc_atomic_*` | 原子操作 |
+
+### 运行时源码组织
+
+**OpenMP 运行时** (`openmp/runtime/src/`):
+
+| 文件 | 功能 |
+|------|------|
+| `kmp.h` | 主头文件 |
+| `kmp_runtime.cpp` | 运行时核心 |
+| `kmp_alloc.cpp` | 内存分配 |
+| `kmp_barrier.cpp` | 屏障同步 |
+| `kmp_dispatch.cpp` | 工作分配 |
+| `kmp_tasking.cpp` | 任务管理 |
+| `kmp_affinity.cpp` | CPU 亲和性 |
+| `kmp_atomic.cpp` | 原子操作 |
+| `kmp_cancel.cpp` | 取消支持 |
+
+**其他目录**:
+- `openmp/libompd/` - 调试支持
+- `openmp/libomptarget/` - 设备（GPU）支持
+- `openmp/runtime/src/` - 运行时库（libomp）
+
+### 关键功能
+
+- 线程创建和管理
+- 工作共享（worksharing）
+- 同步原语（barrier、critical、atomic）
+- 任务并行
+- CPU 亲和性和 NUMA 支持
+- 内存分配
+
+## 其他重要组件
+
+### libcxx - C++ 标准库
+
+**位置**: `libcxx/`
+
+LLVM 的 C++ 标准库实现，包括：
+- 容器（vector, map, set 等）
+- 算法（sort, find 等）
+- 字符串（string）
+- 线程支持
+- 原子操作
+
+**源码组织**:
+
+| 目录 | 功能 |
+|------|------|
+| `include/` | 头文件（大量模板实现） |
+| `src/` | 非模板实现 |
+| `modules/` | C++20 模块支持 |
+| `test/` | 测试套件 |
+
+**src 关键文件**:
+- `locale.cpp` - 本地化支持
+- `iostream.cpp` - I/O 流
+- `string.cpp` - 字符串
+- `regex.cpp` - 正则表达式
+- `thread.cpp` - 线程
+- `mutex.cpp` - 互斥锁
+- `filesystem/` - 文件系统
+- `debugging/` - 调试支持
+- `ryu/` - 浮点数转换算法
+
+**特点**:
+- 高度优化的模板实现
+- 支持多种硬化模式（none/fast/extensive/debug）
+- 完整支持 C++11/14/17/20/23 标准
+
+### libc - C 标准库
+
+**位置**: `libc/`
+
+LLVM 的 C 标准库实现，纯 C 实现，专注于：
+- 清晰的实现
+- 良好的测试覆盖
+- 可移植性
+
+**源码组织** (`libc/src/`):
+
+| 目录 | 功能 |
+|------|------|
+| `math/` | 数学函数 |
+| `string/` | 字符串操作 |
+| `stdio/` | 标准 I/O |
+| `stdlib/` | 标准工具 |
+| `pthread/` | POSIX 线程 |
+| `signal/` | 信号处理 |
+| `errno/` | 错误处理 |
+
+**其他目录**:
+- `include/` - 内部头文件
+- `config/` - 目标平台配置
+- `startup/` - 启动代码
+- `fuzzing/` - 模糊测试
+
+**特点**:
+- 纯 C 实现，无外部依赖
+- 使用 TableGen 风格的配置系统
+- 针对性能和安全性优化
+
+### Flang - Fortran 前端
+
+**位置**: `flang/`
+
+LLVM 的 Fortran 前端，支持 Fortran 2018 标准。
+
+**源码组织** (`flang/lib/`):
+
+| 目录 | 功能 |
+|------|------|
+| `Parser/` | 语法分析 |
+| `Semantics/` | 语义分析 |
+| `Optimizer/` | FIR 优化 |
+| `Lower/` | 解析树降低到 FIR |
+
+**编译流程**:
+```
+1. Prescan/Preprocess - 预处理，生成 "cooked" 字符流
+2. Parsing - 生成解析树
+3. Semantic Processing - 语义分析，构建符号表
+4. Lowering - 将解析树转换为 FIR（MLIR 方言）
+5. Transformation Passes - 优化 FIR
+6. LLVM IR 生成 - 转换为 LLVM IR
+7. 代码生成和链接 - 生成目标代码
+```
+
+**Parser 关键文件**:
+- `parsing.cpp` - 解析入口
+- `prescan.cpp` - 预扫描和预处理
+- `Fortran-parsers.cpp` - Fortran 语法规则
+- `expr-parsers.cpp` - 表达式解析
+- `openmp-parsers.cpp` - OpenMP 指令解析
+
+**Semantics 关键文件**:
+- `semantics.cpp` - 语义分析入口
+- `resolve-names.cpp` - 名称解析
+- `expression.cpp` - 表达式求值
+- `symbol.cpp` - 符号表管理
+- `mod-file.cpp` - 模块文件处理
+
+**Optimizer**:
+- `Dialect/` - FIR（Fortran IR）方言定义
+- `Transforms/` - FIR 优化变换
+- `HLFIR/` - 高层 FIR
+
+### LTO - 链接时优化
+
+**位置**: `llvm/lib/LTO/`
+
+跨模块优化，在链接时进行全局优化。
+
+### ORC - JIT 编译框架
+
+**位置**: `llvm/lib/ExecutionEngine/Orc/`
+
+LLVM 的 JIT 编译框架，支持：
+- 延迟编译
+- 模块热替换
+- 并发编译
+
+### runtimes - 运行时构建
+
+**位置**: `runtimes/`
+
+统一构建所有运行时库（compiler-rt、libcxx、libcxxabi、libunwind 等）。
+
+### llvm-libgcc - GCC 兼容库
+
+**位置**: `llvm-libgcc/`
+
+提供与 GCC libgcc 兼容的库，用于在需要 libgcc 的环境中替代。
+
+## 子项目关系图
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                        LLVM 项目组件关系                                 │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                         │
+│   ┌─────────┐     ┌─────────┐     ┌─────────┐                          │
+│   │  Clang  │────▶│   LLVM  │◄────│  Flang  │                          │
+│   │ (C/C++) │     │  Core   │     │(Fortran)│                          │
+│   └────┬────┘     └────┬────┘     └────┬────┘                          │
+│        │               │               │                                │
+│        ▼               ▼               ▼                                │
+│   ┌─────────┐     ┌─────────┐     ┌─────────┐                          │
+│   │   LLD   │     │   LLD   │     │   LLD   │                          │
+│   │ (ELF)   │     │ (COFF)  │     │(MachO)  │                          │
+│   └─────────┘     └─────────┘     └─────────┘                          │
+│        │               │               │                                │
+│        └───────────────┼───────────────┘                                │
+│                        ▼                                                │
+│                 ┌─────────────┐                                         │
+│                 │ 可执行文件  │                                         │
+│                 └──────┬──────┘                                         │
+│                        │                                                │
+│        ┌───────────────┼───────────────┐                                │
+│        ▼               ▼               ▼                                │
+│   ┌─────────┐     ┌─────────┐     ┌─────────┐                          │
+│   │   LLDB  │     │  BOLT   │     │  Polly  │                          │
+│   │(调试器) │     │(二进制  │     │(多面体) │                          │
+│   │         │     │ 优化)   │     │         │                          │
+│   └─────────┘     └─────────┘     └─────────┘                          │
+│                                                                         │
+│   ┌─────────────────────────────────────────────────────────────────┐   │
+│   │                      运行时库                                    │   │
+│   │  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐          │   │
+│   │  │libcxx   │  │  libc   │  │compiler-rt│ │ OpenMP  │          │   │
+│   │  │(C++ 库) │  │ (C 库)  │  │(运行时库)│ │(并行库) │          │   │
+│   │  └─────────┘  └─────────┘  └─────────┘  └─────────┘          │   │
+│   └─────────────────────────────────────────────────────────────────┘   │
+│                                                                         │
+│   ┌─────────────────────────────────────────────────────────────────┐   │
+│   │                        MLIR                                     │   │
+│   │   多层次 IR 基础设施，可集成到任何组件                          │   │
+│   └─────────────────────────────────────────────────────────────────┘   │
+│                                                                         │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+## 子项目总结
+
+| 子项目 | 功能 | 核心技术 | 关键源文件 |
+|--------|------|----------|------------|
+| **Clang** | C/C++/ObjC 前端 | 递归下降解析、语义分析、代码生成 | `clang/lib/{Lex,Parse,Sema,CodeGen}/` |
+| **LLD** | 链接器 | ICF、并行链接、多格式支持 | `lld/ELF/ICF.cpp`, `lld/Common/Parallel.cpp` |
+| **MLIR** | 中间表示框架 | 可扩展 IR、方言系统、多面体优化基础 | `mlir/lib/IR/Operation.cpp`, `mlir/lib/Dialect/` |
+| **Flang** | Fortran 前端 | 解析器组合子、MLIR 方言（FIR） | `flang/lib/Parser/`, `flang/lib/Optimizer/` |
+| **BOLT** | 二进制优化 | 热点分离、代码布局优化、CFG 重建 | `bolt/lib/Core/`, `bolt/lib/Passes/` |
+| **Polly** | 多面体优化 | ISL、Pluto 算法、循环变换 | `polly/lib/Analysis/`, `polly/lib/Transform/` |
+| **compiler-rt** | 运行时库 | Sanitizer、内建函数、性能分析 | `compiler-rt/lib/asan/`, `compiler-rt/lib/builtins/` |
+| **libcxx** | C++ 标准库 | 模板元编程、硬化模式 | `libcxx/include/`, `libcxx/src/` |
+| **libc** | C 标准库 | 纯 C 实现、TableGen 配置 | `libc/src/{math,string,stdio}/` |
+| **OpenMP** | 并行运行时 | 线程管理、工作分配、同步 | `openmp/runtime/src/kmp_runtime.cpp` |
+
 ## 专业术语表
 
 ### 编译流程相关术语
@@ -2843,6 +3959,18 @@ LLVM 支持内联函数的调试信息，使用 `DW_AT_inline` 属性：
 | **活跃间隔** | Live Interval | 变量从定义到最后使用之间的范围。 |
 | **溢出** | Spill | 将寄存器值临时存储到内存的操作。 |
 | **加载** | Reload | 从内存恢复之前溢出的值。 |
+
+### LLVM 子项目与工具链术语
+
+| 术语 | 英文 | 释义 |
+|------|------|------|
+| **链接器** | Linker | 将多个目标文件组合为可执行文件或共享库的工具，LLVM 中的实现是 LLD。 |
+| **ICF** | ICF (Identical Code Folding) | 合并内容完全相同的代码节以减小二进制体积，LLD 与 BOLT 均实现了该优化。 |
+| **运行时库** | Runtime Library | 编译器生成的代码在运行时依赖的库，如 compiler-rt、libc++、libc 与 OpenMP 运行时。 |
+| **Sanitizer** | Sanitizer | 通过编译期插桩配合运行时库，检测内存、线程与未定义行为错误的工具集。 |
+| **多面体优化** | Polyhedral Optimization | 用整数集合与仿射变换刻画循环迭代空间，进而做分块、交换与并行化的优化方法，对应 Polly。 |
+| **二进制优化** | Binary Optimization | 不重新编译、直接对已生成的二进制做布局与重写优化，对应 BOLT。 |
+| **方言** | Dialect | MLIR 中一组操作、类型与属性的集合，用来承载某个抽象层次的语义。 |
 
 ## 参考资源详解
 
@@ -3064,3 +4192,21 @@ MCObjectWriter     - 目标文件写入
 | BitCodeFormat.md | [BitCodeFormat](https://llvm.org/docs/BitCodeFormat.html) | Bitcode 格式说明 |
 | AliasAnalysis.md | [AliasAnalysis](https://llvm.org/docs/AliasAnalysis.html) | 别名分析详解 |
 | Atomics.md | [Atomics](https://llvm.org/docs/Atomics.html) | 原子操作支持 |
+
+### 10. 子项目与工具链文档
+
+LLVM 各子项目的官方文档入口：
+
+| 子项目 | 链接 | 说明 |
+|--------|------|------|
+| LLVM 项目 | [llvm.org/docs](https://llvm.org/docs/) | 全部子项目文档索引 |
+| Clang | [clang.llvm.org](https://clang.llvm.org/docs/) | C/C++/Objective-C 前端 |
+| LLD | [lld.llvm.org](https://lld.llvm.org/) | ELF/COFF/MachO/Wasm 链接器 |
+| MLIR | [mlir.llvm.org](https://mlir.llvm.org/) | 多层次 IR 与方言基础设施 |
+| compiler-rt | [compiler-rt.llvm.org](https://compiler-rt.llvm.org/) | 内建函数、Sanitizer 与性能分析运行时 |
+| BOLT | [BOLT](https://github.com/llvm/llvm-project/tree/main/bolt) | 二进制优化与代码布局 |
+| Polly | [polly.llvm.org](https://polly.llvm.org/) | 多面体循环优化 |
+| OpenMP | [openmp.llvm.org](https://openmp.llvm.org/) | OpenMP 运行时与设备卸载支持 |
+| libc++ | [libcxx.llvm.org](https://libcxx.llvm.org/) | C++ 标准库 |
+| libc | [libc.llvm.org](https://libc.llvm.org/) | C 标准库 |
+| Flang | [flang.llvm.org](https://flang.llvm.org/) | Fortran 前端 |
