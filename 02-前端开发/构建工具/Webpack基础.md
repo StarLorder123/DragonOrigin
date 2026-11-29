@@ -2,15 +2,15 @@
 - 现代 javascript 应用程序的 **静态模块打包器 (module bundler)**
   
   ![](../../assets/Webpack基础/001_1703671686397-b1bb9908-cd1b-4f7d-8f86-f9eb7615a8e5.png)
-- ## 1.  安装Webpack
+## 1.  安装Webpack
 - 安装依赖包
   
   ```
   yarn add webpack webpack-cli -D
   ```
 - 整个项目根目录下的package.json中的scripts是可以定义脚本的内容的。在那里可以定义跟webpack相关的脚本文件。
-- ## 2.  webpack的配置
-- ### 2.1.  webpack-出入口
+## 2.  webpack的配置
+### 2.1.  webpack-出入口
 - 默认入口: ./src/index.js
 - 默认出口: ./dist/main.js
 - webpack配置 - webpack.config.js(默认)
@@ -35,12 +35,12 @@
     "build": "webpack"
   }
   ```
-- ### 2.2.  打包流程
+### 2.2.  打包流程
   
   ![](../../assets/Webpack基础/002_1703671938483-a1c21966-8d2d-41c1-9922-9b353d599c3b.png)
 - 重点: 所有要被打包的资源都要跟入口产生直接/间接的引用关系
 - 这里不一定需要使用yarn命令，也可以使用npm run命令
-- ### 2.3.  Mode模式
+### 2.3.  Mode模式
 - mode模式分为开发阶段和发布阶段
 - development 开发阶段，简易打包，打包速度快
 - production 发布阶段，打包精细，打包速度慢（但是没关系不会经常production）
@@ -48,7 +48,7 @@
   ```
   mode: 'development || production'
   ```
-- ### 2.4.  自动生成html文件
+### 2.4.  自动生成html文件
 - 网址：[https://www.webpackjs.com/plugins/html-webpack-plugin/](https://www.webpackjs.com/plugins/html-webpack-plugin/)
 - 目标: html-webpack-plugin插件, 让webpack打包后生成html文件并自动引入打包后的js
 - 1. 下载插件
@@ -81,7 +81,7 @@
   })
   ]
   ```
-- ### 2.5.  webpack-dev-server
+### 2.5.  webpack-dev-server
 - 问题背景：每次修改代码, 都需要重新 yarn build 打包, 才能看到最新的效果, 实际工作中, 打包 yarn build 非常费时 (30s - 60s) 之间
 - 费时的原因：
 - 构建依赖
@@ -120,7 +120,7 @@
   }
   ```
 - 配置参考：[https://webpack.docschina.org/configuration/dev-server/#devserverafter](https://webpack.docschina.org/configuration/dev-server/#devserverafter)
-- ### 2.6.  处理css文件
+### 2.6.  处理css文件
 - 目标: 自己准备css文件, 引入到webpack入口, 测试webpack是否能打包css文件
 - 1.新建 - src/styles/index.css
 - 2.编写样式
@@ -160,7 +160,7 @@
 	   }
 	  }
 	  ```
-- ### 2.7.  处理less文件
+### 2.7.  处理less文件
 - 目标: less-loader让webpack处理less文件, less模块翻译less代码
 - 网址：[https://webpack.docschina.org/loaders/less-loader/](https://webpack.docschina.org/loaders/less-loader/)
 - 1. 安装less-loader
@@ -182,7 +182,7 @@
   ]
   }
   ```
-- ### 2.8.  处理图片
+### 2.8.  处理图片
 - 目标: 用asset module方式(webpack5版本新增)
 - 参考网址：[https://webpack.docschina.org/guides/asset-modules](https://webpack.docschina.org/guides/asset-modules/)/
 - 如果使用的是webpack5版本的, 直接配置在webpack.config.js - 的 rules里即可

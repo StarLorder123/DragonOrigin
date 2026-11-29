@@ -235,6 +235,7 @@ class ValueObject : public std::enable_shared_from_this<ValueObject>,
 ```
 
 **派生类**:
+
 | 类名 | 功能 |
 |------|------|
 | `ValueObjectVariable` | 源代码变量 |
@@ -494,7 +495,7 @@ class FuncUnwinders {
 | 无限循环 | PC 和 CFA 与前帧相同 | 停止展开 |
 | 栈深度过大 | `cur_idx >= max_stack_depth` | 停止展开 |
 | 寄存器上下文无效 | `IsValid()` 返回 false | 尝试回退展开计划 |
-| PC 为 0 | `pc == 0 || pc == 1` | 检查是否在 trap handler 上方 |
+| PC 为 0 | `pc == 0 \|\| pc == 1` | 检查是否在 trap handler 上方 |
 
 **4. 特殊帧处理**
 

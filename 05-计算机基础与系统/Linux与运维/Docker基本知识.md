@@ -5,7 +5,7 @@
   curl -fsSL https://get.docker.com -o get-docker.sh
   sudo sh get-docker.sh
   ```
-- ## 1.1.  在debian下安装Docker
+## 1.1.  在debian下安装Docker
 - 步骤 1：更新系统
 - 首先，我们需要确保系统是最新的，以获取最新的软件包和安全更新。
   
@@ -57,7 +57,7 @@
   sudo usermod -aG docker $USER
   ```
 - 请注意，添加用户到docker组后，需要重新登录才能使更改生效。
-- # 2.  使用Docker
+# 2.  使用Docker
 - Docker 允许你在容器内运行应用程序， 使用 **docker run** 命令来在容器内运行一个应用程序。输出Hello world
   
   ```
@@ -70,7 +70,7 @@
 	- **ubuntu:15.10** 指定要运行的镜像，Docker 首先从本地主机上查找镜像是否存在，如果不存在，Docker 就会从镜像仓库 Docker Hub 下载公共镜像。
 	- **/bin/echo "Hello world":**** **在启动的容器里执行的命令
 - 以上命令完整的意思可以解释为：Docker 以 ubuntu15.10 镜像创建一个新容器，然后在容器里执行 bin/echo "Hello world"，然后输出结果。
-- ## 2.1.  Docker容器的使用
+## 2.1.  Docker容器的使用
 - 通过docker stats --help命令可以看到docker的所有命令
 - 获取镜像
   
@@ -150,7 +150,7 @@
 	  ```
 	  docker rm -f 1e560fca3906
 	  ```
-- ## 2.2.  Docker镜像的使用
+## 2.2.  Docker镜像的使用
 - 当运行容器时，使用的镜像如果在本地中不存在，docker 就会自动从 docker 镜像仓库中下载，默认是从 Docker Hub 公共镜像源下载。
 - 可以使用 **docker images** 来列出本地主机上的镜像。
 - 各个选项说明:
@@ -215,7 +215,7 @@
 		- 每一个指令都会在镜像上创建一个新的层，每一个指令的前缀都必须是大写的。第一条FROM，指定使用哪个镜像源。RUN 指令告诉docker 在镜像内执行命令。然后使用 Dockerfile 文件，通过 docker build 命令来构建一个镜像。
 	- 设置镜像标签
 		- 可以使用 docker tag 命令，为镜像添加一个新的标签。
-- ## 2.3.  Docker容器的连接
+## 2.3.  Docker容器的连接
 - 容器中可以运行一些网络应用，要让外部也可以访问这些应用，可以通过 **-P** 或 **-p** 参数来指定端口映射。
 - 网络端口映射
 	- 两种方式的区别：
@@ -280,7 +280,7 @@
 		- **-h HOSTNAME 或者 --hostname=HOSTNAME**： 设定容器的主机名，它会被写到容器内的 /etc/hostname 和 /etc/hosts。
 		- **--dns=IP_ADDRESS**： 添加 DNS 服务器到容器的 /etc/resolv.conf 中，让容器用这个服务器来解析所有不在 /etc/hosts 中的主机名。
 		- **--dns-search=DOMAIN**： 设定容器的搜索域，当设定搜索域为 .example.com 时，在搜索一个名为 host 的主机时，DNS 不仅搜索 host，还会搜索 host.example.com。
-- ## 2.4.  Docker仓库的管理
+## 2.4.  Docker仓库的管理
 - 仓库（Repository）是集中存放镜像的地方。当然不止 docker hub，只是远程的服务商不一样，操作都是一样的。
 - 想要建立自己的docker仓的话，只需要从docker hub中拉一个对应的register镜像，然后将数据映射到外部宿主机就可以了。
 - docker hub是Docker官方维护的一个公共仓库大部分需求都可以通过在 Docker Hub 中直接下载镜像来实现。
@@ -314,7 +314,7 @@
 	  NAME             DESCRIPTION       STARS         OFFICIAL    AUTOMATED
 	  username/ubuntu
 	  ```
-- ## 2.5.  Docker Dockerfile
+## 2.5.  Docker Dockerfile
 - Dockerfile 是一个用来构建镜像的文本文件，文本内容包含了一条条构建镜像所需的指令和说明。
 - 以定制一个nginx镜像为例讲解Dockerfile
 	- 1.  在一个空目录下，新建一个名为 Dockerfile 文件，并在文件内添加以下内容：
@@ -352,8 +352,8 @@
 		- **解析**：由于 docker 的运行模式是 C/S。我们本机是 C，docker 引擎是 S。实际的构建过程是在 docker 引擎下完成的，所以这个时候无法用到我们本机的文件。这就需要把我们本机的指定目录下的文件一起打包提供给 docker 引擎使用。
 		- 如果未说明最后一个参数，那么默认上下文路径就是 Dockerfile 所在的位置。
 		- **注意**：上下文路径下不要放无用的文件，因为会一起打包发送给 docker 引擎，如果文件过多会造成过程缓慢。
-- ## 2.6.  Docker Compose
-- ### 2.6.1.  Compose简介
+## 2.6.  Docker Compose
+### 2.6.1.  Compose简介
 - Compose 是用于定义和运行多容器 Docker 应用程序的工具。通过 Compose，您可以使用 YML 文件来配置应用程序需要的所有服务。然后，使用一个命令，就可以从 YML 文件配置中创建并启动所有服务。
 - Compose 使用的三个步骤：
 	- 使用 Dockerfile 定义应用程序的环境。
@@ -379,7 +379,7 @@
   volumes:
   logvolume01: {}
   ```
-- ### 2.6.2.  Compose安装
+### 2.6.2.  Compose安装
 - 运行以下命令以下载 Docker Compose 的当前稳定版本：
   
   ```
@@ -401,7 +401,7 @@
   $ docker-compose version
   cker-compose version 1.24.1, build 4667896b
   ```
-- ### 2.6.3.  使用
+### 2.6.3.  使用
 - 准备：
   
   ```
@@ -468,11 +468,11 @@
 	  ```
 	  docker-compose up -d
 	  ```
-- ## 2.7.  Docker Machine
+## 2.7.  Docker Machine
 - Docker Machine 是一种可以让您在虚拟主机上安装 Docker 的工具，并可以使用 docker-machine 命令来管理主机。
 - Docker Machine 也可以集中管理所有的 docker 主机
 - 使用 docker-machine 命令，可以启动，检查，停止和重新启动托管主机，也可以升级 Docker 客户端和守护程序，以及配置 Docker 客户端与您的主机进行通信。
-- ### 2.7.1.  安装
+### 2.7.1.  安装
 - 安装 Docker Machine 之前你需要先安装 Docker。
 - 以下为在Linux上的安装命令
   
@@ -482,7 +482,7 @@
   sudo mv /tmp/docker-machine /usr/local/bin/docker-machine &&
   chmod +x /usr/local/bin/docker-machine
   ```
-- ### 2.7.2.  使用
+### 2.7.2.  使用
 - 通过 virtualbox 来介绍 docker-machine 的使用方法。其他云服务商操作与此基本一致。
 - 列出可用机器
 	- 可以看到目前只有这里默认的 default 虚拟机。
@@ -540,15 +540,15 @@
 	- **url**： 获取指定 Docker 主机的监听 URL
 	- **version**： 显示 Docker Machine 的版本或者主机 Docker 版本
 	- **help**： 显示帮助信息
-- ## 2.8.  Swarm集群管理
+## 2.8.  Swarm集群管理
 - Docker Swarm 是 Docker 的集群管理工具。它将 Docker 主机池转变为单个虚拟 Docker 主机。 Docker Swarm 提供了标准的 Docker API，所有任何已经与 Docker 守护程序通信的工具都可以使用 Swarm 轻松地扩展到多个主机。
-- ### 2.8.1.  原理
+### 2.8.1.  原理
 - 如下图所示，swarm 集群由管理节点（manager）和工作节点（work node）构成。
 	- **swarm mananger**：负责整个集群的管理工作包括集群配置、服务管理等所有跟集群有关的工作。
 	- **work node**：即图中的 available node，主要负责运行相应的服务来执行任务（task）。
 	  
 	  ![](../../assets/Docker基本知识/001_1697843374352-3987db1c-ebee-4e3d-bcb3-e44bd9c57a03.png)
-- ### 2.8.2.  使用
+### 2.8.2.  使用
 - 创建swarm集群管理节点
 	- 创建 docker 机器：
 	  

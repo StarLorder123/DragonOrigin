@@ -3,7 +3,7 @@
 - LLVM 项目是模块化和可重用的编译器和工具链技术的集合
 - LLVM 与传统的虚拟机几乎没有关系。“LLVM” 这个名称本身并不是（Low Level Virtual Machine）首字母缩写词；它是项目的全名。
 - 历史：LLVM 项目的发展起源于 2000 年，伊利诺伊大学厄巴纳-香槟分校维克拉姆·艾夫（Vikram Adve）与克里斯·拉特纳（Chris Lattner）的研究，他们想要为所有静态及动态语言创造出动态的编译技术。LLVM是以 BSD许可来发展的开源软件。2005年，苹果雇佣了克里斯·拉特纳及他的团队为苹果电脑开发应用程序系统，LLVM 为现今 macOS 及 iOS 开发工具的一部分。
-- ## 1.1.  传统编译器架构
+## 1.1.  传统编译器架构
   
   ![](../../assets/LLVM详解/001_1750721188109-cc35cfdc-f559-4bfe-b759-2a50086673cf.png)
   
@@ -26,14 +26,15 @@
   这三种成功案例虽然看上去不错，但实质上它们还是存在着较大的局限性，因为它们被设计为单一而整体的程序。例如，我们不可能将GCC嵌入到其他应用程序中、将GCC用作运行时/JIT编译器，或者在不引入大部分编译器的情况下提取和重用GCC的代码片段。想要使用GCC的C++前端来生成文档、建立代码索引、重构代码或者制作静态分析工具，我们必须将GCC作为一个整体应用程序来使用。我们需要以XML的形式发送的信息，或者编写插件来将外部代码注入GCC进程中。
   
   GCC不能作为可重用的库的原因有很多，包括大量使用全局变量、弱的常量、设计不佳的数据结构、不断扩展的代码库，以及使用宏来阻止将基本代码一次编译成支持多对前端/目标的能力。然而，最难解决的问题源自其早期设计时固有架构问题。具体来说，GCC存在分层问题和抽象泄漏的问题：后端遍历前端AST来生成调试信息，前端生成后端数据结构，而整个编译器又依赖于命令行接口设置的全局数据结构。
-- ## 1.2.  LLVM架构
+## 1.2.  LLVM架构
   
   **LLVM** **最初的优化的方向：**
   
-  | **存在的问题** | **优化的方向** |
-  | 中间表达形态（IR - Intermediate Representation）不能兼具通用性和强表达力 | 重新设计一种IR语言既包含低级信息也包含高级信息 |
-  | 整体化、高内聚的设计架构 | 改用模块化的设计模型 |
-  | 难以用SDK和库的形式来重用 | 设计一种完美的调用机制 |
+| **存在的问题** | **优化的方向** |
+| --- | --- |
+| 中间表达形态（IR - Intermediate Representation）不能兼具通用性和强表达力 | 重新设计一种IR语言既包含低级信息也包含高级信息 |
+| 整体化、高内聚的设计架构 | 改用模块化的设计模型 |
+| 难以用SDK和库的形式来重用 | 设计一种完美的调用机制 |
   
   **LLVM** **架构优点：**
 - 不同的前端后端使用统一的中间代码 LLVM Intermediate Representation（[LLVM IR](https://zhida.zhihu.com/search?content_id=241909846&content_type=Article&match_order=1&q=LLVM+IR&zhida_source=entity)）
@@ -45,7 +46,7 @@
   1.LLVM调试的调试信息表达更精准、更容易易分析和阅读。
   2.LLVM被设计成一个模块化库，更容易嵌入IDE或进行重用。
   3.LLVM很灵活，并且比GCC更容易扩展。
-- ### 1.2.1.  Clang
+### 1.2.1.  Clang
 - Clang 是指 LLVM 项目的编译器的前端部分，支持对 C 家族语言(C、C++、Objective-C)的编译。
 - **Clang****的功能包括：**词法分析、语法分析、语义分析、生成中间中间代码 LLVM Intermediate Representation (LLVM IR)。
   
@@ -60,7 +61,7 @@
   模块化设计，各模块职责单一，功能清晰简单容易理解，可复用可移植性强，易于扩展增强
   
   更多信息，请查看 [Clang](https://link.zhihu.com/?target=https%3A//clang.llvm.org/) 官网
-- ### 1.2.2.  中间代码：IR
+### 1.2.2.  中间代码：IR
   
   LLVM 设计的最重要方面是 LLVM 中间代码（IR），它是用来在编译器中表示源码的一种形式。相当于是一种源到源的转换。下面是一个简单的 .ll 文件示例（[参考来源](https://link.zhihu.com/?target=http%3A//www.aosabook.org/en/llvm.html)）：
   
@@ -81,17 +82,17 @@
   ret i32 %tmp1
   }
   ```
-- ### 1.2.3.  LLVM后端
+### 1.2.3.  LLVM后端
   
   从传统编译器的三段式设计来看，后端应该是指：“生成目标代码”这一部分。但是很多书籍或者博客来把“优化器”和“生成目标代码” 统称为后端。《Gettiing Started with LLVM Core Libraries》。
   
   在广义上 LLVM 指整个 LLVM 框架，狭义上 LLVM 指 LLVM 后端。LLVM 项目是 围绕“LLVM Core libraries” 这个核心库而展开的，那时候还并没有前端，只有 LLVM 后端。从现在 LLVM 的项目来看，LLVM 指“LLVM 整个框架”这个定义是准确的！
   
   ![](../../assets/LLVM详解/003_1750893491322-227470e7-d275-4a5a-9400-81b63f0072dc.png)
-- # 2.  LLVM如何工作
+# 2.  LLVM如何工作
   
   ![](../../assets/LLVM详解/004_1750980104713-163d1a4f-3999-40bb-a763-e3f4882738b7.png)
-- ## 2.1.  C++源文件编译过程
+## 2.1.  C++源文件编译过程
 - 创建文件
   
   ```
@@ -130,10 +131,10 @@
 - **汇编：**生成目标代码（机器码）
 - **链接：**链接其他库
 - **生成产物：**生成某个平台架构的产物
-- ## 2.2.  阶段一：编译前端
+## 2.2.  阶段一：编译前端
   
   **编译前端：**预处理、词法分析、语法分析、语义分析，编译成中间代码
-- ### 2.2.1.  预处理（preprocessor）
+### 2.2.1.  预处理（preprocessor）
   
   **预处理器：**负责条件编译、源文件包含、宏替换、行控制、抛错、杂注和空指令; [详情](https://zhuanlan.zhihu.com/p/72515788)
   
@@ -182,7 +183,7 @@
     return 0;
   }
   ```
-- ### 2.2.2.  词法分析（Lexer）
+### 2.2.2.  词法分析（Lexer）
   
   **词法分析：**将预处理过的代码转化成一个个Token，比如左括号、右括号、等于、字符串等等。
   
@@ -230,7 +231,7 @@
   r_brace '}'         [StartOfLine]        Loc=<main.m:11:1>
   eof ''                Loc=<main.m:11:2>
   ```
-- ### 2.2.3.  语法分析（Syntax）AST
+### 2.2.3.  语法分析（Syntax）AST
   
   **语法分析：**根据当前语言的语法，验证语法是否正确，并将所有节点组合成抽象语法树(AST)。
   
@@ -294,7 +295,7 @@
     `-ReturnStmt 0x7f8b691aefb8 <line:10:5, col:12>
       `-IntegerLiteral 0x7f8b691aef98 <col:12> 'int' 0
   ```
-- ### 2.2.4.  生成中间代码
+### 2.2.4.  生成中间代码
   
   CodeGen 负责将语法树从顶至下遍历，翻译成中间代码IR，IR是LLVM Frontend的输出，也是LLVM Backerend的输入，桥接前后端。
   
@@ -344,10 +345,10 @@
   !7 = !{i32 7, !"PIC Level", i32 2}
   !8 = !{!"Apple clang version 13.0.0 (clang-1300.0.29.3)"}
   ```
-- ## 2.3.  优化器
+## 2.3.  优化器
   
   **优化器：**负责中间代码优化
-- ### 2.3.1.  代码优化（Opt）
+### 2.3.1.  代码优化（Opt）
   
   例如 Xcode 中开启了bitcode，那么苹果后台拿到的就是这种中间代码，苹果可以对 bitcode 做进一步的优化。
   
@@ -356,10 +357,10 @@
   ```
   
   **生成** **bc文件：**[file] main.bc
-- ## 2.4.  编译后端（Backend）
+## 2.4.  编译后端（Backend）
   
   **编译后端：**负责中间代码优化、生成目标文件
-- ### 2.4.1.  汇编代码生成器（assembler）
+### 2.4.1.  汇编代码生成器（assembler）
   
   ```
   // 生成汇编代码
@@ -414,13 +415,13 @@
   
   .subsections_via_symbols
   ```
-- ### 2.4.2.  链接成可执行文件（linker）
+### 2.4.2.  链接成可执行文件（linker）
   
   ```
   $ clang main.o -o main
   ```
-- ## 2.5.  代码形式及转换关系
-- ### 2.5.1.  代码形式的基本概念
+## 2.5.  代码形式及转换关系
+### 2.5.1.  代码形式的基本概念
 - **main.c** c源代码，对于llvm来说即前端代码，能够在clang或其他前端的处理下生成LLVM的IR和bitcode，从而进行后续的操作。
 - **main.ll** llvm IR, 可读的llvm汇编代码。
 - **main.bc** llvm bitcode，LLVM的主要表示，后续工具能够直接在这一层表示上运行，又被称为llvm字节码，是LLVM IR编码成位流的编码格式。
@@ -431,7 +432,7 @@
   用图示表示的会更清晰一些，这里画了一下几种代码格式之间的转换关系
   
   ![](../../assets/LLVM详解/005_1751326078707-301ea3c4-37e1-4a5e-82e5-628373c97099.png)
-- ### 2.5.2.  常用工具
+### 2.5.2.  常用工具
   
   llvm的文档工作还是做的非常好的，这里节选了llvm官方文档对自家工具的介绍，重点说一下常用的一些命令，详细全文见[https://llvm.org/docs/CommandGuide/index.html](https://link.zhihu.com/?target=https%3A//llvm.org/docs/CommandGuide/index.html)
 - **clang/clang++** c语言的前端工具，能够完成c/c++代码到LLVM的转换。输入是c/c++的源码。
@@ -447,7 +448,7 @@
 - **llvm-config** 输出llvm编译选项，根据选项，输出合适的llvm的编译选项。
   
   ![](../../assets/LLVM详解/006_1751326111808-88506ab4-a17a-49be-8ff2-6e87025b13c2.png)
-- ### 2.5.3.  编译链接时用到的LLVM lib
+### 2.5.3.  编译链接时用到的LLVM lib
   
   通常这部分会使用llvm-config来代替调，但了解这些库的功能对于未来可能的debug还是很有帮助的。（参考 [http://faculty.sist.shanghaitech.edu.cn/faculty/songfu/course/spring2018/CS131/llvm.pdf](https://link.zhihu.com/?target=http%3A//faculty.sist.shanghaitech.edu.cn/faculty/songfu/course/spring2018/CS131/llvm.pdf) -Getting to know LLVM’s basic libraries）
 - **libLLVMCore** 包含LLVM IR(bitcode)相关的逻辑，IR构造（data layout，instructions，basic block和functions）以及IR校验器。
@@ -461,14 +462,14 @@
   **完整的llvm工作pipeline如下：**
   
   ![](../../assets/LLVM详解/007_1751326136681-814c44c0-09a7-4e49-8e99-543874642aaa.png)
-- # 3.  LLVM环境搭建（源码编译）
-- ## 3.1.  Step1：下载 LLVM 源码
+# 3.  LLVM环境搭建（源码编译）
+## 3.1.  Step1：下载 LLVM 源码
   
   ```
   $ git clone https://github.com/llvm/llvm-project.git
   $ git checkout release/13.x
   ```
-- ## 3.2.   Step2：准备编译环境
+## 3.2.   Step2：准备编译环境
   
   安装 brew
   
@@ -516,15 +517,15 @@
   ```
   
   关于 Ninja 更多信息，请查看：[Ninja 官网](https://link.zhihu.com/?target=https%3A//ninja-build.org/)
-- ## 3.3.  Step3：编译 LLVM
+## 3.3.  Step3：编译 LLVM
   
   推荐使用 方案二： Ninja 编译 LLVM
-- ### 3.3.1.  方案一：使用 CMake & Make build LLVM (1h)
+### 3.3.1.  方案一：使用 CMake & Make build LLVM (1h)
   
   ```
   // TODO: CMake build...
   ```
-- ### 3.3.2.  方案二：Ninja build LLVM (30min)
+### 3.3.2.  方案二：Ninja build LLVM (30min)
   
   在 LLVM 源码同级目录下新建一个llvm-build目录，用来生成 build.ninja
   
@@ -562,7 +563,7 @@
   ```
   
   安装完成后，llvm-release目录大概 24 G。请保证有足够的存储空间
-- ### 3.3.3.  方案三：Xcode 编译（1h）
+### 3.3.3.  方案三：Xcode 编译（1h）
   
   在 LLVM 源码同级目录下新建一个llvm-xcode目录，用来生成 Xcode 项目
   
@@ -600,7 +601,7 @@
   ![](../../assets/LLVM详解/012_1751412425368-c6a2c204-58f2-470c-baa9-28a9e278e74d.png)
   
   接下来，可以选择泡杯咖啡休息一会了。Xcode 编译 LLVM 可能会持续一个小时左右。
-- # 4.  应用场景
+# 4.  应用场景
 - **语法树分析、语言转换：**libclang、libTooling。
   参考 [http://clang.llvm.org/docs/Tooling.html](https://link.zhihu.com/?target=http%3A//clang.llvm.org/docs/Tooling.html)
 - **Clang插件开发
@@ -613,9 +614,9 @@
   3.[腾讯 OCS：史上最疯狂的 iOS 动态化方案](https://link.zhihu.com/?target=https%3A//its201.com/article/guojin08/54310858)
   4.**蚂蚁金服：**进化的覆盖率---代码实时染色系统 [PPT](https://link.zhihu.com/?target=https%3A//spider.doc88.com/p-14661890470922.html)[MTSC2019](https://link.zhihu.com/?target=https%3A//www.itdks.com/Home/Act/apply%3Fid%3D3080)[大会视频](https://link.zhihu.com/?target=https%3A//www.itdks.com/Course/detail%3Fid%3D117033)
   5.[打造基于](https://link.zhihu.com/?target=https%3A//www.jianshu.com/p/01c988cae897)[Clang](https://link.zhihu.com/?target=https%3A//www.jianshu.com/p/01c988cae897)[LibTooling 的 iOS 自动打点系统 CLAS](https://link.zhihu.com/?target=https%3A//www.jianshu.com/p/01c988cae897)
-- # 5.  LLVM实战： ObjC 代码混淆 | 添加命名空间（clang-obfuscator）
-- ## 5.1.  Clang AST初识
-- ### 5.1.1.  Clang
+# 5.  LLVM实战： ObjC 代码混淆 | 添加命名空间（clang-obfuscator）
+## 5.1.  Clang AST初识
+### 5.1.1.  Clang
   
   Clang 项目非常庞大。仅仅是 Clang AST 相关代码就超过 10W+ 行代码。如何利用 Clang 实现 AST 分析工作，这里可以参考官网提供的文档 [Choosing the Right Interface for Your Application](https://link.zhihu.com/?target=https%3A//clang.llvm.org/docs/Tooling.html) ，以下是三种方式：
 - **LibClang**
@@ -626,7 +627,7 @@
   提供 C++ 接口，更新快，可以通过标准的 main() 函数作为入口，可独立运行，能够完全掌控 AST，相比 Plugin 更容易设置。
   
   这里我们选择可独立运行并且能完全掌控 AST 的 LibTooling 作为 clang-obfuscator 的基础。
-- ### 5.1.2.  AST
+### 5.1.2.  AST
   
   在使用 Clang 的学习过程中，基本的概念便是表示 AST 的节点类型，这里重要的几点是：
 - **ASTContext。**
@@ -639,8 +640,8 @@
   ASTMatcher API 提供了一种域特定语言（DSL）来构建基于 Clang AST 的谓词，它能高效地匹配到我们感兴趣的节点。
   
   除了这两种方式外，LibClang 也提供了 Cursors 来遍历 AST。更多细节内容可以前往 ：[clang.llvm.org](https://link.zhihu.com/?target=http%3A//clang.llvm.org/)。
-- ## 5.2.  clang-obfuscator开发
-- ### 5.2.1.  创建clang-obfuscator项目
+## 5.2.  clang-obfuscator开发
+### 5.2.1.  创建clang-obfuscator项目
   
   进入 llvm-project/clang/tools
   
@@ -661,7 +662,7 @@
   # 创建混淆文件 
   $ touch Obfuscator.h && touch Obfuscator.cpp
   ```
-- ### 5.2.2.  创建CMakeList.txt配置文件
+### 5.2.2.  创建CMakeList.txt配置文件
   
   创建 CMakeList.txt 配置文件，并写入下面内容
   
@@ -705,7 +706,7 @@
 - set：用来显式的定义变量，用变量代替值，例子中定义LLVM_LINK_COMPONENTS代替后面的字符串。
 - add_clang_executable：将名为 Obfuscator.cpp 的源文件编译成一个名称为 ClangObfuscator 的可执行文件。
 - target_link_libraries：将目标文件与库文件进行连接。
-- ### 5.2.3.  配置子模块
+### 5.2.3.  配置子模块
   
   修改上层目录的 CMakeLists.txt
   
@@ -736,7 +737,7 @@
   add_clang_subdirectory(amdgpu-arch)
   add_subdirectory(clang-obfuscator)
   ```
-- ### 5.2.4.  重新生成LLVM.xcodeproj
+### 5.2.4.  重新生成LLVM.xcodeproj
   
   进入 llvm-xcode 目录
   
@@ -757,7 +758,7 @@
   接下来选中ClangObfuscator就可以开始编码了：
   
   ![](../../assets/LLVM详解/014_1751759264753-31f8cfe1-a445-4906-9646-4812a2f4e82b.png)
-- # 6.  名词解释
+# 6.  名词解释
 - clang: C语言编译器，类似于gcc
 - clang++: C++编译器，类似于g++。clang++只是clang的一个别名；
 - clang-format：按照固定的规范格式化C/C++代码，非常智能。文档请见：[http://clang.llvm.org/docs/ClangFormat.html](https://link.zhihu.com/?target=http%3A//clang.llvm.org/docs/ClangFormat.html)
@@ -782,7 +783,7 @@
 - FileCheck：灵活的文件验证器，广泛的被测试工具利用
 - tblgen：目标描述阅读器和生成器
 - lit：LLVM 集成测试器，用于运行测试
-- # 7.  参考
+# 7.  参考
 - **LLVM**
   [The](https://link.zhihu.com/?target=https%3A//llvm.org/)[LLVM](https://link.zhihu.com/?target=https%3A//llvm.org/)[Compiler Infrastructure](https://link.zhihu.com/?target=https%3A//llvm.org/)
   [The Architecture of Open Source Applications /](https://link.zhihu.com/?target=http%3A//www.aosabook.org/en/llvm.html)[LLVM](https://link.zhihu.com/?target=http%3A//www.aosabook.org/en/llvm.html)

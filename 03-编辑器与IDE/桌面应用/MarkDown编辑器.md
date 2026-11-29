@@ -2,8 +2,8 @@
 - marked项目提供一个快速、可扩展且符合 CommonMark/GFM 规范的 Markdown 解析器，并附带 CLI 与浏览器/Node 两用打包。项目用 TypeScript 编写核心逻辑，在发布时编译为 JavaScript，同时配套了丰富的测试与文档。
 - marked 的核心完全用纯 JavaScript/TypeScript 编写，不依赖 Node-only API，因此既能在服务器端运行，也能直接在浏览器中使用。
 - 项目地址：[https://github.com/markedjs/marked](https://github.com/markedjs/marked)
-- # 1.  介绍
-- ## 1.1.  Markdown
+# 1.  介绍
+## 1.1.  Markdown
 - Markdown 是一种轻量级标记语言，它允许人们使用易读易写的纯文本格式编写文档。
 - Markdown 语言在 2004 由约翰·格鲁伯（英语：John Gruber）创建。
 - Markdown 的设计理念是"易读易写"，让人们能够使用简单的纯文本格式来编写结构化文档。
@@ -14,7 +14,7 @@
 	- 可读性：即使是纯文本形式的 Markdown 文档，也能清晰地展现文档的结构和层次。读者无需专门的软件就能理解内容的组织方式。
 	- 便携性：Markdown 文件是纯文本格式，可以在任何文本编辑器中打开和编辑，不依赖特定的软件或操作系统。
 	- 转换性：可以轻松转换为 HTML、PDF、Word 文档等多种格式，满足不同的发布需求。
-- ## 1.2.  GFM
+## 1.2.  GFM
   
   GFM是GitHub Flavored Markdown的简称。是github在标准的markdown语法基础上做了扩展。用markdown来写文章，博客，文档，可以让你更加专注于文字。与其他常见的富文本编辑器相比，它至少具有以下优点：
 - 纯文本，兼容性强，可以用所有文本编辑器打开
@@ -23,8 +23,8 @@
 - 也可以使用 html标记
   
   **参考文档**：[https://ds-ebooks.github.io/GFM/typesetting/split-line.html](https://ds-ebooks.github.io/GFM/typesetting/split-line.html)
-- # 2.  解析
-- ## 2.1.  概述
+# 2.  解析
+## 2.1.  概述
 - 解析链路由 6 个核心类构成（同名文件在 src/ 下）：
 	- Lexer（块级扫描）
 	- Tokenizer（行内/块级正则规则，负责切 token，依赖 rules.ts）
@@ -36,7 +36,7 @@
 - 流程示意：
   
   ![](../../assets/MarkDown编辑器/001_1753582010786-76f5b30f-0d6e-4faa-a809-ad614443c28e.png)
-- ## 2.2.  核心文件说明
+## 2.2.  核心文件说明
   
   运行时流程图
   

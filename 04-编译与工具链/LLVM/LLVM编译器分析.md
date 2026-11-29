@@ -535,11 +535,12 @@ STATISTIC(NumReassoc, "Number of reassociations");
 ```
 
 **实现文件结构**:
+
 | 文件 | 功能 |
 |------|------|
 | `InstructionCombining.cpp` | 主入口，工作列表算法 |
 | `InstCombineAddSub.cpp` | 加减法优化：`(X+C1)+C2 => X+(C1+C2)` |
-| `InstCombineAndOrXor.cpp` | 位运算优化：`(X&Y)|(X&Z) => X&(Y|Z)` |
+| `InstCombineAndOrXor.cpp` | 位运算优化：`(X&Y)\|(X&Z) => X&(Y\|Z)` |
 | `InstCombineCalls.cpp` | 调用指令优化 |
 | `InstCombineCasts.cpp` | 类型转换优化：`trunc(sext(X)) => X` |
 | `InstCombineCompares.cpp` | 比较指令优化 |
@@ -2860,6 +2861,7 @@ LLVM 支持内联函数的调试信息，使用 `DW_AT_inline` 属性：
 - 模块结构和全局标识符
 
 **关键章节**:
+
 | 章节 | 内容 |
 |------|------|
 | Introduction | LLVM IR 设计目标和三种表示形式 |
@@ -2881,6 +2883,7 @@ LLVM 支持内联函数的调试信息，使用 `DW_AT_inline` 属性：
 - Pass 的分类（分析、转换、工具）
 
 **重要 Pass 示例**:
+
 | Pass 名称 | 类型 | 功能 |
 |-----------|------|------|
 | `aa-eval` | 分析 | 别名分析精度评估 |
@@ -2951,6 +2954,7 @@ Module
 - 测试和验证方法
 
 **后端组件清单**:
+
 | 组件 | 必需 | 说明 |
 |------|------|------|
 | `TargetMachine` | 是 | 目标机器描述 |
@@ -2975,6 +2979,7 @@ Module
 - DWARF 和 CodeView 格式支持
 
 **关键概念**:
+
 | 概念 | 说明 |
 |------|------|
 | DICompileUnit | 编译单元信息 |
@@ -3021,6 +3026,7 @@ MCObjectWriter     - 目标文件写入
 - 目标描述的最佳实践
 
 **文档结构**:
+
 | 文档 | 内容 |
 |------|------|
 | `ProgRef.md` | TableGen 编程参考 |
@@ -3038,6 +3044,7 @@ MCObjectWriter     - 目标文件写入
 - 与 DWARF 4 的差异
 
 **重要章节**:
+
 | 章节 | 内容 |
 |------|------|
 | Section 2 | DWARF 描述的基本概念 |

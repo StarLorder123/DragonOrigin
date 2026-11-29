@@ -1,9 +1,9 @@
 # 1.  gulp构建工具
-- ## 1.1.  Gulp工具介绍
+## 1.1.  Gulp工具介绍
 - Gulp框架旨在将开发流程中让人痛苦或耗时的任务自动化，从而减少所浪费的时间、创造更大价值
 - 中文官网：[https://www.gulpjs.com.cn/](https://www.gulpjs.com.cn/)
-- ## 1.2.  Gulp基本概念
-- ### 1.2.1.  Vinyl
+## 1.2.  Gulp基本概念
+### 1.2.1.  Vinyl
 - Vinyl 是描述文件的元数据对象。Vinyl 实例的主要属性是文件系统中文件核心的 path 和 contents 核心方面。Vinyl 对象可用于描述来自多个源的文件（本地文件系统或任何远程存储选项上）。
 - Vinyl适配器
 - Vinyl 提供了一种描述文件的方法，但是需要一种访问这些文件的方法。使用 Vinyl 适配器访问每个文件源。
@@ -11,14 +11,14 @@
 	- 一个签名为 src(globs, [options]) 的方法，返回一个生成 Vinyl 对象的流。
 	- 一个带有签名为 dest(folder, [options]) 的方法，返回一个使用 Vinyl 对象的流。
 	- 任何特定于其输入/输出媒体的额外方法-例如 symlink 方法 vinyl-fs 所提供的。它们应该总是返回产生和/或消耗 Vinyl 对象的流。
-- ### 1.2.2.  Tasks（任务）
+### 1.2.2.  Tasks（任务）
 - 每个 gulp 任务都是一个异步 JavaScript 函数，它要么接受一个错误优先回调，要么返回一个流、promise、事件发射器、子进程或observable。由于一些平台限制，不支持同步任务。
-- ### 1.2.3.  Globs
+### 1.2.3.  Globs
 - glob 是一串文字和/或通配符，如 *, **, 或 !，用于匹配文件路径。Globbing 是使用一个或多个 globs 在文件系统上定位文件的操作。
 - glob base (有时称为 glob parent)是 glob 字符串中任何特殊字符之前的路径段。因此，/src/js/**.js 的 blob base 是 /src/js/。所有匹配 glob 的路径都保证共享 glob base——该路径段不能是可变的。
 - 由 src() 生成的 Vinyl 实例是用 glob base 集作为它们的 base 属性构造的。当使用 dest() 写入文件系统时，将从输出路径中删除 base ，以保留目录结构。
-- ## 1.3.  关键API的解释
-- ### 1.3.1.  src()
+## 1.3.  关键API的解释
+### 1.3.1.  src()
 - 创建一个流，用于从文件系统读取 Vinyl 对象。
 - **注：**BOMs(字节顺序标记)在 UTF-8 中没有任何作用，除非使用 removeBOM 选项禁用，否则 src() 将从读取的 UTF-8 文件中删除BOMs。
   
@@ -32,7 +32,7 @@
   
   exports.copy = copy;
   ```
-- ### 1.3.2.  dest()
+### 1.3.2.  dest()
 - 创建一个用于将 Vinyl 对象写入到文件系统的流。
   
   ```
@@ -45,7 +45,7 @@
   
   exports.copy = copy;
   ```
-- ### 1.3.3.  series()
+### 1.3.3.  series()
 - 将任务函数和/或组合操作组合成更大的操作，这些操作将按顺序依次执行。对于使用 series() 和 parallel() 组合操作的嵌套深度没有强制限制。
   
   ```
@@ -63,7 +63,7 @@
   
   exports.build = series(javascript, css);
   ```
-- ### 1.3.4.  parallel()
+### 1.3.4.  parallel()
 - 将任务功能和/或组合操作组合成同时执行的较大操作。对于使用 series() 和 parallel() 进行嵌套组合的深度没有强制限制。
   
   ```
@@ -81,7 +81,7 @@
   
   exports.build = parallel(javascript, css);
   ```
-- ### 1.3.5.  task()
+### 1.3.5.  task()
 - 在任务系统中定义任务。然后可以从命令行和 series()、parallel() 和 lastRun() api 访问该任务。
   
   ```
@@ -94,13 +94,13 @@
   
   const build = task('build');
   ```
-- ## 1.4.  VSCode中的gulp打包
+## 1.4.  VSCode中的gulp打包
 - 在进行windows平台下的vscode打包时，会执行三条命令，分别是：
 	- yarn gulp vscode-win32-x64
 	- yarn gulp vscode-win32-x64-inno-updater
 	- yarn gulp vscode-win32-x64-user-setup
 - 可以根据上面的gulp的描述，看出来，vscode-win32-x64、vscode-win32-x64-inno-updater、vscode-win32-x64-user-setup是gulp暴露出来的三个任务。
-- ### 1.4.1.  VSCode中gulp的顺序流程
+### 1.4.1.  VSCode中gulp的顺序流程
 - 在执行yarn gulp xxx的时候，实际执行的是：node --max_old_space_size=8192 ./node_modules/gulp/bin/gulp.js xxx
 - 执行glup相关的内容的时候，首先会执行在项目根目录下的gulpfile.js。这个文件的内容：
   

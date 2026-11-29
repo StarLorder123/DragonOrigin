@@ -30,9 +30,9 @@
   go mod download 
   go mod vendor
   ```
-- # 2.  GO 框架
-- ## 2.1.  Gorm
-- ### 2.1.1.  初识Gorm
+# 2.  GO 框架
+## 2.1.  Gorm
+### 2.1.1.  初识Gorm
 - Object-Relationl Mapping，即对象关系映射，这里的Relationl指的是关系型数据库。
 - 它的作用是在关系型数据库和对象之间作一个映射，这样，我们在具体的操作数据库的时候，就不需要再去和复杂的SQL语句打交道，只要像平时操作对象一样操作它就可以了 。
 - Gorm：
@@ -99,7 +99,7 @@
   db.Delete(&u2)
   }
   ```
-- ### 2.1.2.  ORM Model定义
+### 2.1.2.  ORM Model定义
 - 在使用ORM工具时，通常我们需要在代码中定义模型（Models）与数据库中的数据表进行映射，在GORM中模型（Models）通常是正常定义的结构体、基本的go类型或它们的指针。 同时也支持sql.Scanner及driver.Valuer接口（interfaces）。
 - gorm.Model
 	- 为了方便模型定义，GORM内置了一个gorm.Model结构体。gorm.Model是一个包含了ID, CreatedAt, UpdatedAt, DeletedAt四个字段的Golang结构体。
@@ -170,36 +170,40 @@
 - 使用结构体声明模型时，标记（tags）是可选项。gorm支持以下标记:
 - 支持的结构体标记（Struct tags）
   
-  | 结构体标记（Tag） | 描述 |
-  | Column | 指定列名 |
-  | Type | 指定列数据类型 |
-  | Size | 指定列大小, 默认值255 |
-  | PRIMARY_KEY | 将列指定为主键 |
-  | UNIQUE | 将列指定为唯一 |
-  | DEFAULT | 指定列默认值 |
-  | PRECISION | 指定列精度 |
-  | NOT NULL | 将列指定为非 NULL |
-  | AUTO_INCREMENT | 指定列是否为自增类型 |
-  | INDEX | 创建具有或不带名称的索引, 如果多个索引同名则创建复合索引 |
-  | UNIQUE_INDEX | 和 INDEX 类似，只不过创建的是唯一索引 |
-  | EMBEDDED | 将结构设置为嵌入 |
-  | EMBEDDED_PREFIX | 设置嵌入结构的前缀 |
-  | - | 忽略此字段 |
+| 结构体标记（Tag） | 描述 |
+| --- | --- |
+| Column | 指定列名 |
+| Type | 指定列数据类型 |
+| Size | 指定列大小, 默认值255 |
+| PRIMARY_KEY | 将列指定为主键 |
+| UNIQUE | 将列指定为唯一 |
+| DEFAULT | 指定列默认值 |
+| PRECISION | 指定列精度 |
+| NOT NULL | 将列指定为非 NULL |
+| AUTO_INCREMENT | 指定列是否为自增类型 |
+| INDEX | 创建具有或不带名称的索引, 如果多个索引同名则创建复合索引 |
+| UNIQUE_INDEX | 和 INDEX 类似，只不过创建的是唯一索引 |
+| EMBEDDED | 将结构设置为嵌入 |
+| EMBEDDED_PREFIX | 设置嵌入结构的前缀 |
+| - | 忽略此字段 |
+
 - 关联相关标记（tags）
   
-  | 结构体标记（Tag） | 描述 |
-  | MANY2MANY | 指定连接表 |
-  | FOREIGNKEY | 设置外键 |
-  | ASSOCIATION_FOREIGNKEY | 设置关联外键 |
-  | POLYMORPHIC | 指定多态类型 |
-  | POLYMORPHIC_VALUE | 指定多态值 |
-  | JOINTABLE_FOREIGNKEY | 指定连接表的外键 |
-  | ASSOCIATION_JOINTABLE_FOREIGNKEY | 指定连接表的关联外键 |
-  | SAVE_ASSOCIATIONS | 是否自动完成 save 的相关操作 |
-  | ASSOCIATION_AUTOUPDATE | 是否自动完成 update 的相关操作 |
-  | ASSOCIATION_AUTOCREATE | 是否自动完成 create 的相关操作 |
-  | ASSOCIATION_SAVE_REFERENCE | 是否自动完成引用的 save 的相关操作 |
-  | PRELOAD | 是否自动完成预加载的相关操作 |
+| 结构体标记（Tag） | 描述 |
+| --- | --- |
+| MANY2MANY | 指定连接表 |
+| FOREIGNKEY | 设置外键 |
+| ASSOCIATION_FOREIGNKEY | 设置关联外键 |
+| POLYMORPHIC | 指定多态类型 |
+| POLYMORPHIC_VALUE | 指定多态值 |
+| JOINTABLE_FOREIGNKEY | 指定连接表的外键 |
+| ASSOCIATION_JOINTABLE_FOREIGNKEY | 指定连接表的关联外键 |
+| SAVE_ASSOCIATIONS | 是否自动完成 save 的相关操作 |
+| ASSOCIATION_AUTOUPDATE | 是否自动完成 update 的相关操作 |
+| ASSOCIATION_AUTOCREATE | 是否自动完成 create 的相关操作 |
+| ASSOCIATION_SAVE_REFERENCE | 是否自动完成引用的 save 的相关操作 |
+| PRELOAD | 是否自动完成预加载的相关操作 |
+
 - 表名的使用
 	- 表名默认就是结构体名称的复数，例如：
 	  
@@ -259,7 +263,7 @@
 		  ```
 		- DeletedAt：
 			- 如果模型有DeletedAt字段，调用Delete删除该记录时，将会设置DeletedAt字段为当前时间，而不是直接将记录从数据库中删除。
-- ### 2.1.3.  CRUD——创建
+### 2.1.3.  CRUD——创建
 - 首先定义模型，然后使用NewRecord（）查询主键是否存在，主键为空使用Create（）进行创建
   
   ```
@@ -344,7 +348,7 @@
 	  db.Set("gorm:insert_option", "ON CONFLICT").Create(&product)
 	  // INSERT INTO products (name, code) VALUES ("name", "code") ON CONFLICT;
 	  ```
-- ### 2.1.4.  CRUD——删除
+### 2.1.4.  CRUD——删除
 - 删除记录
 	- 删除记录时，请确保主键字段有值，GORM 会通过主键去删除记录，如果主键为空，GORM 会删除该 model 的所有记录。
 	  
@@ -393,7 +397,7 @@
   db.Unscoped().Delete(&order)
   //// DELETE FROM orders WHERE id=10;
   ```
-- ### 2.1.5.  CRUD——更新
+### 2.1.5.  CRUD——更新
 - 更新所有字段
 	- Save()默认会更新该对象的所有字段，即使你没有赋值。
 	  
@@ -501,7 +505,7 @@
   db.Model(&user).Set("gorm:update_option", "OPTION (OPTIMIZE FOR UNKNOWN)").Update("name", "hello")
   //// UPDATE users SET name='hello', updated_at = '2013-11-17 21:34:10' WHERE id=111 OPTION (OPTIMIZE FOR UNKNOWN);
   ```
-- ### 2.1.6.  CRUD——查询
+### 2.1.6.  CRUD——查询
 - 一般查询
   
   ```
@@ -908,8 +912,8 @@
 	  // 原生 SQL
 	  db.Raw("SELECT name, age FROM users WHERE name = ?", "Antonio").Scan(&result)
 	  ```
-- ## 2.2.  Gin
-- ### 2.2.1.  初识Gin
+## 2.2.  Gin
+### 2.2.1.  初识Gin
 - Gin是一个简单易用的Web框架
 - 安装Gin
   
@@ -940,7 +944,7 @@
   }
   ```
 - 将上面的代码保存并编译执行，然后使用浏览器打开127.0.0.1:8080/hello就能看到一串JSON字符串。
-- ### 2.2.2.  Restful风格API
+### 2.2.2.  Restful风格API
 - REST与技术无关，代表的是一种软件架构风格，REST是Representational State Transfer的简称，中文翻译为“表征状态转移”或“表现层状态转化”。
 - 简单来说，REST的含义就是客户端与Web服务器之间进行交互的时候，使用HTTP协议中的4个请求方法代表不同的动作。
 	- GET用来获取资源
@@ -986,7 +990,7 @@
   r.Run()
   }
   ```
-- ### 2.2.3.  template嵌套和自定义函数
+### 2.2.3.  template嵌套和自定义函数
 - Go的模板支持自定义函数。
 - 示例代码
   
@@ -1079,7 +1083,7 @@
   </ul>
   ```
 - 注意：在解析模板时，被嵌套的模板一定要在后面解析，例如上面的示例中t.tmpl模板中嵌套了ul.tmpl，所以ul.tmpl要在t.tmpl后进行解析。
-- ### 2.2.4.  template语法
+### 2.2.4.  template语法
 - {{ . }}
 	- 模板语法都包含在{{和}}中间，其中{{.}}中的点表示当前对象。当我们传入一个结构体对象时，我们可以根据.来访问结构体的对应字段。
 	- 同理，当我们传入的变量是map时，也可以在模板文件中通过.根据key来取值。
@@ -1260,7 +1264,7 @@
   }
   }
   ```
-- #### 2.2.4.1.  Template渲染
+#### 2.2.4.1.  Template渲染
 - 在一些前后端不分离的Web架构中，我们通常需要在后端将一些数据渲染到HTML文档中，从而实现动态的网页（网页的布局和样式大致一样，但展示的内容并不一样）效果。
 - 我们这里说的模板可以理解为事先定义好的HTML文档文件，模板渲染的作用机制可以简单理解为文本替换操作–使用相应的数据去替换HTML文档中事先准备好的标记。
 - 很多编程语言的Web框架中都使用各种模板引擎，比如Python语言中Flask框架中使用的jinja2模板引擎。
@@ -1289,7 +1293,7 @@
 		  func (t *Template) Execute(wr io.Writer, data interface{}) error
 		  func (t *Template) ExecuteTemplate(wr io.Writer, name string, data interface{}) error
 		  ```
-- #### 2.2.4.2.  block
+#### 2.2.4.2.  block
 - 运行规则
   
   ```
@@ -1361,7 +1365,7 @@
 - 如果我们的模板名称冲突了，例如不同业务线下都定义了一个index.tmpl模板，我们可以通过下面两种方法来解决：
 	- 在模板文件开头使用{{define 模板名}}语句显式的为模板命名。
 	- 可以把模板文件存放在templates文件夹下面的不同目录中，然后使用template.ParseGlob("templates/**/*.tmpl")解析模板。
-- ### 2.2.5.  渲染HTML
+### 2.2.5.  渲染HTML
 - 我们首先定义一个存放模板文件的templates文件夹，然后在其内部按照业务分别定义一个posts文件夹和一个users文件夹。 posts/index.html文件的内容如下：
   
   ```
@@ -1473,7 +1477,7 @@
   r.Run(":8080")
   }
   ```
-- ### 2.2.6.  渲染JSON
+### 2.2.6.  渲染JSON
 - Go gin框架渲染各种数据
   
   ```
@@ -1605,7 +1609,7 @@
   r.Run()
   }
   ```
-- ### 2.2.7.  获取参数
+### 2.2.7.  获取参数
 - 获取StringQuery参数
 - querystring指的是URL中?后面携带的参数，例如：/user/search?username=小王子&address=沙河。 获取请求的querystring参数的方法如下：
   
@@ -1743,7 +1747,7 @@
 	  router.Run(":8080")
 	  }
 	  ```
-- ### 2.2.8.  上传文件示例
+### 2.2.8.  上传文件示例
 - HTML
   
   ```
@@ -1852,7 +1856,7 @@
   router.Run()
   }
   ```
-- ### 2.2.9.  路由及重定向
+### 2.2.9.  路由及重定向
 - HTTP重定向
   
   ```
@@ -1929,7 +1933,7 @@
 	- 通常我们将路由分组用在划分业务逻辑或划分API版本时。
 - 路由原理
 	- Gin框架中的路由使用的是httprouter这个库。其基本原理就是构造一个路由地址的前缀树。
-- ### 2.2.10.  中间件
+### 2.2.10.  中间件
 - Gin框架允许开发者在处理请求的过程中，加入用户自己的钩子（Hook）函数。这个钩子函数就叫中间件，中间件适合处理一些公共的业务逻辑，比如登录认证、权限校验、数据分页、记录日志、耗时统计等。
 - 定义中间件
 	- Gin中的中间件必须是一个gin.HandlerFunc类型。例如我们像下面的代码一样定义一个统计请求耗时的中间件。
@@ -2089,14 +2093,14 @@
   }
   }
   ```
-- ## 2.3.  Go Redis
+## 2.3.  Go Redis
 - Redis支持诸如字符串（strings）、哈希（hashes）、列表（lists）、集合（sets）、带范围查询的排序集合（sorted sets）、位图（bitmaps）、hyperloglogs、带半径查询和流的地理空间索引等数据结构（geospatial indexes）。
 - Redis的应用场景
 	- 缓存系统，减轻主数据库（MySQL）的压力。
 	- 计数场景，比如微博、抖音中的关注数和粉丝数。
 	- 热门排行榜，需要排序的场景特别适合使用ZSET。
 	- 利用LIST可以实现队列的功能。
-- ### 2.3.1.  初识Go Redis
+### 2.3.1.  初识Go Redis
 - 安装
 	- go get -u github.com/go-redis/redis
 - 普通连接方式
@@ -2211,7 +2215,7 @@
   return nil
   }
   ```
-- ### 2.3.2.  基本使用方式
+### 2.3.2.  基本使用方式
 - set/get使用
   
   ```
@@ -2391,19 +2395,21 @@
 	  return err
 	  }, key)
 	  ```
-- ## 2.4.  Go MongDB
-- ### 2.4.1.  初识Go MongDB
+## 2.4.  Go MongDB
+### 2.4.1.  初识Go MongDB
 - mongoDB是目前比较流行的一个基于分布式文件存储的数据库，它是一个介于关系数据库和非关系数据库(NoSQL)之间的产品，是非关系数据库当中功能最丰富，最像关系数据库的。
 - mongoDB中将一条数据存储为一个文档（document），数据结构由键值（key-value）对组成。 其中文档类似于我们平常编程中用到的JSON对象。 文档中的字段值可以包含其他文档，数组及文档数组。
 - mongoDB中相关概念与我们熟悉的SQL概念对比如下：
   
-  | MongoDB术语/概念 | 说明 | 对比SQL术语/概念 |
-  | database | 数据库 | database |
-  | collection | 集合 | table |
-  | document | 文档 | row |
-  | field | 字段 | column |
-  | index | index | 索引 |
-  | primary key | 主键 MongoDB自动将_id字段设置为主键 | primary key |
+| MongoDB术语/概念 | 说明 | 对比SQL术语/概念 |
+| --- | --- | --- |
+| database | 数据库 | database |
+| collection | 集合 | table |
+| document | 文档 | row |
+| field | 字段 | column |
+| index | index | 索引 |
+| primary key | 主键 MongoDB自动将_id字段设置为主键 | primary key |
+
 - 安装MongDB驱动
 	- go get github.com/mongodb/mongo-go-driver
 - go代码的示例代码
@@ -2474,7 +2480,7 @@
   return client.Database(name), nil
   }
   ```
-- ### 2.4.2.  BSON
+### 2.4.2.  BSON
 - MongoDB中的JSON文档存储在名为BSON(二进制编码的JSON)的二进制表示中。与其他将JSON数据存储为简单字符串和数字的数据库不同，BSON编码扩展了JSON表示，使其包含额外的类型，如int、long、date、浮点数和decimal128。这使得应用程序更容易可靠地处理、排序和比较数据。
 - 连接MongoDB的Go驱动程序中有两大类型表示BSON数据：D和Raw。
 - 类型D家族被用来简洁地构建使用本地Go类型的BSON对象。这对于构造传递给MongoDB的命令特别有用。D家族包括四类:
@@ -2485,7 +2491,7 @@
 - 要使用BSON，需要先导入下面的包：
 	- import "go.mongodb.org/mongo-driver/bson"
 - Raw类型家族用于验证字节切片。你还可以使用Lookup()从原始类型检索单个元素。如果你不想要将BSON反序列化成另一种类型的开销，那么这是非常有用的。
-- ### 2.4.3.  CRUD
+### 2.4.3.  CRUD
 - 前期准备工作
 	- 首先定义一个Student，然后并为之创建一些对象
 	  
@@ -2604,16 +2610,18 @@
 	  }
 	  fmt.Printf("Deleted %v documents in the trainers collection\n", deleteResult2.DeletedCount)
 	  ```
-- ## 2.5.  Go 单元测试
-- ### 2.5.1.  Go Test
+## 2.5.  Go 单元测试
+### 2.5.1.  Go Test
 - Go语言中的测试依赖go test命令。编写测试代码和编写普通的Go代码过程是类似的，并不需要学习新的语法、规则或工具。
 - go test命令是一个按照一定约定和组织的测试代码的驱动程序。在包目录内，所有以_test.go为后缀名的源代码文件都是go test测试的一部分，不会被go build编译到最终的可执行文件中。
 - 在*_test.go文件中有三种类型的函数，单元测试函数、基准测试函数和示例函数。
   
-  | 类型 | 格式 | 作用 |
-  | 测试函数 | 函数名前缀为Test | 测试程序的一些逻辑行为是否正确 |
-  | 基准函数 | 函数名前缀为Benchmark | 测试函数的性能 |
-  | 示例函数 | 函数名前缀为Example | 为文档提供示例文档 |
+| 类型 | 格式 | 作用 |
+| --- | --- | --- |
+| 测试函数 | 函数名前缀为Test | 测试程序的一些逻辑行为是否正确 |
+| 基准函数 | 函数名前缀为Benchmark | 测试函数的性能 |
+| 示例函数 | 函数名前缀为Example | 为文档提供示例文档 |
+
 - go test命令会遍历所有的*_test.go文件中符合上述命名规则的函数，然后生成一个临时的main包用于调用相应的测试函数，然后构建并运行、报告测试结果，最后清理测试中生成的临时文件。
 - 每个测试函数必须导入testing包，测试函数的基本格式（签名）如下：
   
@@ -2690,7 +2698,7 @@
   }
   }
   ```
-- ### 2.5.2.  GoConvey
+### 2.5.2.  GoConvey
 - GoConvey是一个非常非常好用的Go测试框架，它直接与go test集成，提供了很多丰富的断言函数，能够在终端输出可读的彩色测试结果，并且还支持全自动的Web UI。
 - 安装
 	- go get github.com/smartystreets/goconvey
@@ -2869,7 +2877,7 @@
 	   return "<一些描述性消息详细说明断言失败的原因...>"
 	  }
 	  ```
-- ### 2.5.3.  Go monkey
+### 2.5.3.  Go monkey
 - [monkey](https://github.com/bouk/monkey)是一个Go单元测试中十分常用的打桩工具，它在运行时通过汇编语言重写可执行文件，将目标函数或方法的实现跳转到桩实现，其原理类似于热补丁。
 - monkey库很强大，但是使用时需注意以下事项：
 	- monkey不支持内联函数，在测试的时候需要通过命令行参数-gcflags=-l关闭Go语言的内联优化。
@@ -2968,7 +2976,7 @@
   ```
 - monkey基本上能满足我们在单元测试中打桩的任何需求。
 - 社区中还有一个参考monkey库实现的gomonkey库，原理和使用过程基本相似，这里就不再啰嗦了。
-- ### 2.5.4.  Go mock
+### 2.5.4.  Go mock
 - 打桩
 - 软件测试中的打桩是指用一些代码（桩stub）代替目标代码，通常用来屏蔽或补齐业务逻辑中的关键代码方便进行单元测试。主要的用途：
 	- 屏蔽：不想在单元测试用引入数据库连接等重资源
@@ -3070,7 +3078,7 @@
 	- 反射模式
 		- 反射模式通过构建使用反射来理解接口的程序来mock接口。它是通过传递两个非标志参数来启用的：一个导入路径和一个逗号分隔的符号列表。可以使用 ”.”引用当前路径的包。
 		- mockgen database/sql/driver Conn,Driver
-		- # Convenient for `go:generate`. mockgen . Conn,Driver
+# Convenient for `go:generate`. mockgen . Conn,Driver
 	- flag
 		- mockgen 命令用来为给定一个包含要mock的接口的Go源文件，生成mock类源代码。它支持以下标志：
 			- -source：包含要mock的接口的文件。
@@ -3142,7 +3150,7 @@
   }
   }
   ```
-- ### 2.5.5.  mysql/redis单元测试
+## 2.5.5.  mysql/redis单元测试
 - sqlmock 是一个实现 sql/driver 的mock库。它不需要建立真正的数据库连接就可以在测试中模拟任何 sql 驱动程序的行为。使用它可以很方便的在编写单元测试的时候mock sql语句的执行结果。
 - 安装
 	- go get github.com/DATA-DOG/go-sqlmock
@@ -3308,7 +3316,7 @@
 	  ```
 - miniredis基本上支持绝大多数的Redis命令，大家可以通过查看文档了解更多用法。
 - 当然除了使用miniredis搭建本地redis server这种方法外，还可以使用各种打桩工具对具体方法进行打桩。在编写单元测试时具体使用哪种mock方式还是要根据实际情况来决定。
-- ### 2.5.6.  HTTP单元测试
+### 2.5.6.  HTTP单元测试
 - 在Web开发场景下的单元测试，如果涉及到HTTP请求推荐大家使用Go标准库 net/http/httptest 进行测试，能够显著提高测试效率。
 - 在这一小节，我们以常见的gin框架为例，演示如何为http server编写单元测试。
 - 假设我们的业务逻辑是搭建一个http server端，对外提供HTTP服务。我们编写了一个helloHandler函数，用来处理用户请求。
@@ -3463,7 +3471,7 @@
   assert.True(t, gock.IsDone()) // 断言mock被触发
   }
   ```
-- ### 2.5.7.  Go Testify
+### 2.5.7.  Go Testify
 - 断言是编程术语，**表示为一些布尔表达式**，程序员相信在程序中的某个特定点该表达式值为真，可以在任何时候启用和禁用断言验证，因此可以在测试时启用断言而在部署时禁用断言。同样，程序投入运行后，最终用户在遇到问题时可以重新启用断言。
 - 使用断言可以创建更稳定、品质更好且 不易于出错的代码。当需要在一个值为FALSE时中断当前操作的话，可以使用断言。单元测试必须使用断言（Junit/JunitX）。
 - 断言只能用于调试，不能作为程序的功能。断言不是用来检查程序的错误的，断言为假只会中断程序的执行，报告程序是错误的，而不会对错误进行相应的处理。断言不能用来判断有可能发生的情况是否会发生，不能对函数的入口参数进行合法性检查，不能用断言代替条件语句，不能用断言判断有可能发生的错误，只能用于检查程序中不能发生的错误确实不会发生。

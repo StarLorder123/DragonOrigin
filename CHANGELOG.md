@@ -16,6 +16,8 @@ All notable changes to the DragonOrigin knowledge base are documented in this fi
 - 图片统一保留在 `assets/<笔记名>/`，笔记内引用由 `../assets/...` 调整为 `../../assets/...`（适配两级目录）
 - [`索引.md`](索引.md) 重新生成，并补入此前未收录的 `Dart编程语言`、`LLVM编译器分析`
 - `README.md` 按新结构重写；`.gitignore` 移除 Logseq 备份规则
+- **笔记格式规范化** — 41 篇笔记里 1957 处 Logseq 大纲标题（`- ## 1.1`）还原为真正的 Markdown 标题；131 个表格去掉列表缩进、补齐 56 处缺失的分隔行，13 个含 `|` / `||` / `|=` 运算符的表格按 GFM 规则转义单元格内的竖线；`嵌入式IDE可观测性` 的「第 N 章」提升为一级标题、拉平 5 处标题层级跳跃
+- **清理失效图片引用** — 移除 79 处指向 `picture/*.png` 的图片嵌入（原图未随仓库保留，全盘已无对应文件）
 
 ### Removed
 

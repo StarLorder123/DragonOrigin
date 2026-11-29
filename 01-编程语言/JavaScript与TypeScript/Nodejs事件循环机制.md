@@ -1,7 +1,7 @@
 # 1.  什么是事件循环
 - 事件循环是指Node.js执行非阻塞I/O操作。虽然JavaScript是单线程的，但大多数的内核是多线程的，因此Nodejs会尽可能地将操作装载到系统内核。
 - 因此，他们可以处理在后台执行的多个操作。当其中一个操作完成时，内核会告知Nodejs，以便Nodejs会将相应的回调函数添加到轮询队列中以最终执行。
-- # 2.  事件循环的流程
+# 2.  事件循环的流程
 - 当Node.js启动时会初始化 **event loop **, 每一个 **event loop **都会包含按如下顺序六个循环阶段：
 	- 1. **timers**** 阶段**: 这个阶段执行 setTimeout(callback) 和 setInterval(callback) 预定的 callback;
 	- 2. **I/O callbacks 阶段**: 此阶段执行某些系统操作的回调，例如TCP错误的类型。 例如，如果TCP套接字在尝试连接时收到 ECONNREFUSED，则某些* nix系统希望等待报告错误。 这将操作将等待在 **I/O回调阶段** 执行;
@@ -27,7 +27,7 @@
 	- poll queue
 	- check queue
 	- close queue
-- # 3.  循环阶段详细内容
+# 3.  循环阶段详细内容
 - timer阶段：一个timer指定一个下限时间而不是准确时间，在达到这个下限时间后执行回调。在指定时间过后，timers会尽可能早地执行回调，但系统调度或者其它回调的执行可能会延迟它们。
 	- 注意：技术上来说，poll 阶段控制 timers 什么时候执行。
 	- 注意：这个下限时间有个范围：[1, 2147483647]，如果设定的时间不在这个范围，将被设置为1。
@@ -42,7 +42,7 @@
 	- setImmediate() 实际上是一个特殊的timer，跑在event loop中一个独立的阶段。它使用libuv的API 来设定在 poll 阶段结束后立即执行回调。
 	- 通常上来讲，随着代码执行，event loop终将进入 poll 阶段，在这个阶段等待 incoming connection, request 等等。但是，只要有被setImmediate()设定了回调，一旦 poll 阶段空闲，那么程序将结束 poll 阶段并进入 check 阶段，而不是继续等待 poll 事件们 （poll events）。
 - close callbacks阶段：如果一个 socket 或 handle 被突然关掉（比如 socket.destroy()），close事件将在这个阶段被触发，否则将通过process.nextTick()触发
-- # 4.  示例解析
+# 4.  示例解析
   
   ```
   async function async1() {

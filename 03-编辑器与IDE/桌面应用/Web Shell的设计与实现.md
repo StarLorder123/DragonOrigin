@@ -1,5 +1,5 @@
 - shell是一个比较常规而且功能比较强大的组件。实现web shell一般来说需要两个进程配合，一个进程拥有v8引擎的环境，一个进程拥有nodejs的环境（或者是类似的环境）。两个进程之间的通信可以使用网络协议，也可以通过进程间的通信通道。
-- # 1.  渲染端Shell
+# 1.  渲染端Shell
 - 渲染端需要使用xterm框架，以及对应的插件系列可以搞出一个小黑框用于显示和接收来自服务端的消息。
   
   ```
@@ -98,7 +98,7 @@
 - 这个Render端首先需要链接websocket，然后监听来自websocket的消息显示到渲染端。
 - 参考文档：
 	- [https://github.com/xtermjs/xterm.js](https://github.com/xtermjs/xterm.js)
-- # 2.  服务端Shell
+# 2.  服务端Shell
 - 服务端就是用于链接远端的服务器的中转。
   
   ```

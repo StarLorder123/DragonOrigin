@@ -1,5 +1,5 @@
 # 1.  VSCode简要介绍
-- ## 1.1.  简要介绍
+## 1.1.  简要介绍
   
   ![](../../assets/VSCode解析/001_1695532980574-1471cc1e-b413-47a7-9487-163d6e481070.png)
 - Visual Studio Code(简称VSCode) 是开源免费的IDE编辑器，原本是微软内部使用的云编辑器(Monaco)。
@@ -10,11 +10,11 @@
 	- 2016.4.14   正式发布1.0版本
 	- 2018           成为最受欢迎的开发工具
 	- 2019.05.02  发布VSCode Remote Development
-- ## 1.2.  小结
+## 1.2.  小结
 - 从定位上来看，VSCode是通过代码编辑器+一系列对应的插件组成最终的开发IDE，因此具有一定的门槛。和IDEA系列相比，IDEA更加具有集成性，只需要安装一个软件就可以进行编码，无需关心插件问题。
-- # 2.  计算机基础
-- ## 2.1.  网络协议升级
-- ### 2.1.1.  升级过程描述
+# 2.  计算机基础
+## 2.1.  网络协议升级
+### 2.1.1.  升级过程描述
 - HTTP/1.1 协议提供了一种使用 Upgrade 标头字段的特殊机制，这一机制允许将一个已建立的连接升级成新的、不相容的协议。
 - 客户端使用 Upgrade 标头字段请求服务器，以降序优先的顺序切换到其中列出的一个协议。
 - 因为 Upgrade 是一个逐跳（Hop-by-hop）标头，它还需要在 Connection 标头字段中列出。这意味着包含 Upgrade 的典型请求类似于：
@@ -29,7 +29,7 @@
 - 如果服务器决定升级这次连接，就会返回一个 101 Switching Protocols 响应状态码，和一个要切换到的协议的标头字段 Upgrade。如果服务器没有（或者不能）升级这次连接，它会忽略客户端发送的 Upgrade 标头字段，返回一个常规的响应：例如一个 200 OK).
 - 在发送 101 状态码之后，服务器可以使用新协议，并根据需要执行任何额外的特定于协议的握手。实际上，一旦这次升级完成了，连接就变成了双向管道。并且可以通过新协议完成启动升级的请求。
 - 至今为止，最经常会需要升级一个 HTTP 连接的场合就是使用 WebSocket，它总是通过升级 HTTP 或 HTTPS 连接来实现。请记住，当你用 WebSocket API 以及其他大部分实现 WebSocket 的库去建立新的连接时，基本上都不用操心升级的过程，因为这些 API 已经实现了这一步。
-- ### 2.1.2.  协议升级示例
+### 2.1.2.  协议升级示例
 - 使用java语言实现一个http协议升级到websocket协议的服务器
 - ```
   import java.io.*;
@@ -182,11 +182,11 @@
   }
   ```
 - 在nodejs中的net创建的server中绑定一个upgrade事件，这就是在协议升级的时候触发的。
-- ### 2.1.3.  协议升级的应用场景
+### 2.1.3.  协议升级的应用场景
 - 通常使用的场景都是HTTP协议升级到WebSocket的场景。一般考虑的因素有如下：
 	- WebSocket 是基于 HTTP 的协议升级。WebSocket 是设计为在初始阶段通过 HTTP/1.1 或 HTTP/2 握手来建立连接的协议。这种设计使得 WebSocket 能够利用现有的 HTTP 基础设施进行连接，并在握手完成后切换到全双工通信模式。由于 WebSocket 是基于 HTTP 的，这意味着它可以更容易地通过现有的防火墙、代理和其他网络设备，而这些设备普遍支持 HTTP。这里就是考虑网络设备的兼容性、设备防火墙、代理服务器等等因素。
 	- 逐步回退机制。在某些情况下，WebSocket 可能无法通过特定的网络设备或防火墙，这时应用可以有回退机制。例如，应用可以首先尝试升级为 WebSocket，如果失败则可以回退到较为传统的轮询或长轮询的 HTTP 技术。通过 HTTP 开始连接，允许应用具备这种灵活性。
-- ## 2.2.  SSH的使用
+## 2.2.  SSH的使用
 - 为了讲解的简单，我只讲解 “端口” 的转发。实际上，Unix Socket 也可以用相同的方式转发，请参考 Man Page。[https://man7.org/linux/man-pages/man1/ssh.1.html](https://man7.org/linux/man-pages/man1/ssh.1.html)
 - -D 动态转发
   
@@ -229,7 +229,7 @@
   ```
   ssh -CNf -D 12345 user@IP
   ```
-- ### 2.2.1.  关键方法解析
+### 2.2.1.  关键方法解析
 - forwardOut方法
 	- 通过 SSH 隧道将本地机器的请求转发到远程服务器的某个端口，并模拟一个 HTTP 请求发送给远程服务器上的服务。
 	- 通常，它用于实现本地端口转发（Local Port Forwarding），也可以作为代理来连接到另一个服务器的地址和端口。
@@ -338,8 +338,8 @@
 	- stream.on('data') 监听远程服务发送回来的数据，并在控制台打印出来。
 - 关闭连接：
 	- 当数据传输结束后，调用 stream.on('close') 来处理流关闭事件，并最终关闭 SSH 连接。
-- ## 2.3.  Socket
-- ### 2.3.1.  sock
+## 2.3.  Socket
+### 2.3.1.  sock
 - 网络传输，从操作上来看，无非就是，发数据和远端之间互相收发数据。也就是对应着写数据和读数据。
 - 这里还有两个问题。
 	- 第一个是，接收端和发送端可能不止一个，因此我们需要一些信息做下区分，这个大家肯定很熟悉，可以用IP和端口。IP用来定位是哪台电脑，端口用来定位是这台电脑上的哪个进程。
@@ -350,7 +350,7 @@
 - 这个数据结构，叫sock。
 - 首先，可以在sock里加入IP和端口字段。这样解决了第一个问题
 - 第二个问题，我们会发现这些协议虽然各不相同，但还是有一些功能相似的地方，比如收发数据时的一些逻辑完全可以复用。按面向对象编程的思想，我们可以将不同的协议当成是不同的对象类（或结构体），将公共的部分提取出来，通过"继承"的方式，复用功能。
-- ### 2.3.2.  基于sock实现网络传输功能
+### 2.3.2.  基于sock实现网络传输功能
 - 于是，我们将功能重新划分下，定义了一些数据结构。
   
   ![](../../assets/VSCode解析/003_1728896642227-b2256a65-8e5d-44ae-9b91-2dc3634e941d.png)
@@ -358,7 +358,7 @@
 - inet_sock特指用了网络传输功能的sock，在sock的基础上还加入了TTL，端口，IP地址这些跟网络传输相关的字段信息。
 - inet_connection_sock 是指面向连接的sock，在inet_sock的基础上加入面向连接的协议里相关字段，比如accept队列，数据包分片大小，握手失败重试次数等。虽然我们现在提到面向连接的协议就是指TCP，但设计上linux需要支持扩展其他面向连接的新协议，
 - tcp_sock 就是正儿八经的tcp协议专用的sock结构了，在inet_connection_sock基础上还加入了tcp特有的滑动窗口、拥塞避免等功能。同样udp协议也会有一个专用的数据结构，叫udp_sock。
-- ### 2.3.3.  提供socket层
+### 2.3.3.  提供socket层
 - 可以想象得到，这里面的代码肯定非常复杂，同时还操作了网卡硬件，需要比较高的操作系统权限，再考虑到性能和安全，于是决定将它放在操作系统内核里。我们将这部分功能抽象成一个个简单的接口。以后别人只需要调用这些接口，就可以驱动我们写好的这一大堆复杂的数据结构去发送数据。
 - 既然跟远端服务端进程收发数据可以抽象为“读和写”，操作文件也可以抽象为"读和写"，正好有句话叫，"linux里一切皆是文件"，那我们索性，将内核的sock封装成文件就好了。创建sock的同时也创建一个文件，文件有个句柄fd，说白了就是个文件系统里的身份证号码，通过它可以唯一确定是哪个sock。
   
@@ -374,7 +374,7 @@
   ![](../../assets/VSCode解析/005_1728897008070-28f7d58c-4c7c-4b1a-9ea6-f484c263ce69.png)
 - 在操作系统内核空间里，实现网络传输功能的结构是sock，基于不同的协议和应用场景，会被泛化为各种类型的xx_sock，它们结合硬件，共同实现了网络传输功能。为了将这部分功能暴露给用户空间的应用程序使用，于是引入了socket层，同时将sock嵌入到文件系统的框架里，sock就变成了一个特殊的文件，用户就可以在用户空间使用文件句柄，也就是socket_fd来操作内核sock的网络传输能力。
 - 这个socket_fd是一个int类型的数字。现在回去看socket的中文翻译，套接字，将它理解为一套用于连接的数字。
-- ### 2.3.4.  socket实现网络通信
+### 2.3.4.  socket实现网络通信
 - 整个阶段分为两部分，分别是建立连接和数据传输。
 - 建立连接
   
@@ -398,26 +398,26 @@
 	- 有时候，你会看到多个进程通过fork的方式，listen了同一个socket_fd。在内核，它们都是同一个sock，多个进程执行listen()之后，都嗷嗷等待连接进来，所以都会将自身的进程信息注册到这个socket_fd对应的内核sock的等待队列中。如果这时真来了一个连接，是该唤醒等待队列里的哪个进程来接收连接呢？这个问题的答案比较有趣。
 	- 在linux 2.6以前，会唤醒等待队列里的所有进程。但最后其实只有一个进程会处理这个连接请求，其他进程又重新进入休眠，这些被唤醒了又无事可做最后只能重新回去休眠的进程会消耗一定的资源。就好像你在广东的街头，想问路，叫一声靓仔，几十个人同时回头，但你其实只需要其中一个靓仔告诉你路该怎么走。你这种一不小心惊动这群靓仔的场景，在计算机领域中，就叫惊群效应。
 	- 在linux 2.6之后，只会唤醒等待队列里的其中一个进程。是的，socket监听的惊群效应问题被修复了。
-- ### 2.3.5.  参考资料
+### 2.3.5.  参考资料
   
   [https://www.51cto.com/article/742745.html](https://www.51cto.com/article/742745.html)
 -
-- # 3.  编程语言基础
+# 3.  编程语言基础
 - VSCode源代码是使用的typescript写的。typescript和javascript有着非常密切的关系，因此需要前期有一些基本的语言的基础和习惯。
 - 比较重要的基础包括：TypeScript、Electron（基础框架）、Webpack（打包）、Nodejs事件循环机制、Promise、Gulp工具（自动化任务构建工具）等。
 - 其余还包括浏览器中的DOM、HTML等相关知识、计算机网络、操作系统、Linux、Pty（伪终端）等知识没有单独列出来介绍，需要的时候再捎带一些。
-- ## 3.1.  TypeScript基础
+## 3.1.  TypeScript基础
 - [TypeScript基础知识](../../01-编程语言/JavaScript与TypeScript/TypeScript基础知识.md)
-- ## 3.2.  Electron基础
+## 3.2.  Electron基础
 - [Electron基础](../桌面应用/Electron基础.md)
-- ## 3.3.  Webpack基础
+## 3.3.  Webpack基础
 - [Webpack基础](../../02-前端开发/构建工具/Webpack基础.md)
-- ## 3.4.  Nodejs事件循环机制
+## 3.4.  Nodejs事件循环机制
 - [Nodejs事件循环机制](../../01-编程语言/JavaScript与TypeScript/Nodejs事件循环机制.md)
-- ## 3.5.  Promise
+## 3.5.  Promise
 - Promise 对象是 JavaScript 的异步操作解决方案，为异步操作提供统一接口。它起到代理作用（proxy），充当异步操作与回调函数之间的中介，使得异步操作具备同步操作的接口。Promise 可以让异步操作写起来，就像在写同步操作的流程，而不必一层层地嵌套回调函数。
 - Promise 的设计思想是，所有异步任务都返回一个 Promise 实例。Promise 实例有一个then方法，用来指定下一步的回调函数。
-- ### 3.5.1.  Promise对象的状态
+### 3.5.1.  Promise对象的状态
 - Promise 对象通过自身的状态，来控制异步操作。Promise 实例具有三种状态。
 	- 异步操作未完成（pending）
 	- 异步操作成功（fulfilled）
@@ -430,7 +430,7 @@
 - 因此，Promise 的最终结果只有两种。
 	- 异步操作成功，Promise 实例传回一个值（value），状态变为fulfilled。
 	- 异步操作失败，Promise 实例抛出一个错误（error），状态变为rejected。
-- ### 3.5.2.  Promise的基本使用
+### 3.5.2.  Promise的基本使用
   
   ```
   const promise = new Promise((resolve, reject) => {
@@ -449,17 +449,17 @@
   
   });
   ```
-- ### 3.5.3.  Promise的进阶使用
+### 3.5.3.  Promise的进阶使用
 - Promise实例具有then方法，then方法是定义在原型对象Promise.prototype上的。它的作用前面说过，第一个回调函数是状态改变fufilled时调用的，第二个回调函数(可选)是状态改变rejected时调用的。
 - then方法的基础调用写法，可以写一个回调方法，来执行成功后的回调。then方法返回一个的是一个新的Promise实例，因此我们可以采用链式写法，即then方法后面再调用一个then方法。采用链式的then，可以指定一组按照次序调用的回调函数。这时，前一个回调函数，有可能返回的还是一个Promise对象（即有异步操作），这时后一个回调函数，就会等待该Promise对象的状态发生变化，才会被调用。
 - catch是用于指定发生错误的回调函数。Promise实例当状态改变为rejected状态或者操作失败抛出异常错误，就会被catch方法捕获。所以在Promise实例中reject方法等同于抛出错误。如果Promise的状态已经变成了resolved，再抛出错误无效。
 - finally方法用于指定不管Promis对象最后状态如何，都会执行的操作。该方法是 ES2018 引入标准的。
 - Promise.all方法用于将多个Promise实例，包装成一个新的Promise实例。在all方法中可以传递多个Promise对象，当所有的Promise对象状态都返回fufilled，才会返回fulfilled，否则返回rejected。
 - Promise.race方法同样是将多个Promise实例，包装成一个新的Promise实例。可以传递多个Promise对象作为参数，如果实例有一个实例率先改变状态，那么race的状态就会跟着改变。
-- ## 3.6.  Gulp工具
+## 3.6.  Gulp工具
 - [gulp构建工具](../../02-前端开发/构建工具/gulp构建工具.md)
-- ## 3.7.  IIFE(Immediately Invoked Functions Expressions)
-- ### 3.7.1.  简要介绍
+## 3.7.  IIFE(Immediately Invoked Functions Expressions)
+### 3.7.1.  简要介绍
 - JavaScript 中的立即调用函式 (IIFE，Immediately Invoked Function Expression)，指的是一种在定义时立即执行的匿名函式，通常用于创建一个局部作用域，避免全局污染。
 - 立即调用函数式的好处：
 	- 创建局部作用域：通过使用 IIFE 可以创建一个局部作用域，避免全局变量的污染。以下代码可以看到，在 IIFE 中，有一个局部变量 localVariable。 localVariable 只能在 IIFE 内访问，不能在 IIFE 外访问
@@ -492,7 +492,7 @@
 	  console.log(globalVariable); // global variable
 	  ```
 	- 模组化编程：IIFE 可以将代码分为独立的模组，方便了代码的管理和维护。
-- ### 3.7.2.  常用场景
+### 3.7.2.  常用场景
 - 创建只使用一次的函数，并立即执行它
 	- 创建只使用一次的函数比较好理解，在需要调用函数的地方使用IIFE，类似内联的效果：
 	  
@@ -586,14 +586,14 @@
 	  ns.insideEcho('JavaScript'); // Uncaught TypeError: ns.insideEcho is not a function
 	  ```
 	- 命名空间注入是IIFE作为命名空间的装饰器和扩展器的一个变体，使其更具有通用性。作用是可以在一个IIFE(这里可以把它理解成一个函数包装器)内部为一个特定的命名空间注入变量/属性和方法，并且在内部使用this指向该命名空间。
-- ### 3.7.3.  资料总结
+### 3.7.3.  资料总结
 - [https://nullcc.github.io/2017/05/08/%E7%90%86%E8%A7%A3JavaScript%E7%9A%84%E7%AB%8B%E5%8D%B3%E8%B0%83%E7%94%A8%E5%87%BD%E6%95%B0%E8%A1%A8%E8%BE%BE%E5%BC%8F(IIFE)/](https://nullcc.github.io/2017/05/08/%E7%90%86%E8%A7%A3JavaScript%E7%9A%84%E7%AB%8B%E5%8D%B3%E8%B0%83%E7%94%A8%E5%87%BD%E6%95%B0%E8%A1%A8%E8%BE%BE%E5%BC%8F(IIFE)/)
-- ## 3.8.  闭 包
-- ### 3.8.1.  什么是闭包？
+## 3.8.  闭 包
+### 3.8.1.  什么是闭包？
 - 闭包就是能够读取其他函数内部变量的函数。
 - 由于在Javascript语言中，只有函数内部的子函数才能读取局部变量，因此可以把闭包简单理解成"定义在一个函数内部的函数"。
 - 所以，在本质上，闭包就是将函数内部和函数外部连接起来的一座桥梁。
-- ### 3.8.2.  闭包的用途
+### 3.8.2.  闭包的用途
 - 闭包可以用在许多地方。它的最大用处有两个，一个是前面提到的可以读取函数内部的变量，另一个就是让这些变量的值始终保持在内存中。
   
   ```
@@ -625,7 +625,7 @@
 - 注意点：
 	- 1）由于闭包会使得函数中的变量都被保存在内存中，内存消耗很大，所以不能滥用闭包，否则会造成网页的性能问题，在IE中可能导致内存泄露。解决方法是，在退出函数之前，将不使用的局部变量全部删除。
 	- 2）闭包会在父函数外部，改变父函数内部变量的值。所以，如果你把父函数当作对象（object）使用，把闭包当作它的公用方法（Public Method），把内部变量当作它的私有属性（private value），这时一定要小心，不要随便改变父函数内部变量的值。
-- ### 3.8.3.  闭包在VSCode中的表现
+### 3.8.3.  闭包在VSCode中的表现
 - 在VSCode中，最典型的闭包表现就是创建shared Process这一块。
   
   ```
@@ -652,16 +652,16 @@
   }
   ```
 - SharedProcess是一个内部的变量，通过sharedProcessReady和sharedProcessClient这两个方法传递出去，被调用。
-- ### 3.8.4.  资料总结
+### 3.8.4.  资料总结
 - [https://www.ruanyifeng.com/blog/2009/08/learning_javascript_closures.html](https://www.ruanyifeng.com/blog/2009/08/learning_javascript_closures.html)
-- ## 3.9.  Proxy代理
+## 3.9.  Proxy代理
 - javascript中的proxy代理和java中的反射机制很像。
 - [JavaScript Proxy解析](../../01-编程语言/JavaScript与TypeScript/JavaScript%20Proxy解析.md)
-- ## 3.10 MarkDown编辑器
+## 3.10 MarkDown编辑器
 - [MarkDown编辑器](../桌面应用/MarkDown编辑器.md)
 -
-- # 4.  VSCode中的基本概念
-- ## 4.1.  Disposable
+# 4.  VSCode中的基本概念
+## 4.1.  Disposable
 - Disposable 是一个非常重要和基础的概念的，它贯穿了整个 vscode 项目中，90% 的对象都是继承 Disposable，还有大量的实现 IDisposable 接口的对象。 Disposable 本身并没有做太多事情: 它是一个抽象类，提供了两个方法 _register （protected） 和 dispose (public)， 可以通过 dispose 方法把 _register 注册的 listener (IDispsable 对象) 给全部销毁。其核心的工作就是将继承Disposable的对象管理起来，再其销毁的时候销毁掉这个对象以及其依赖的对象，提高内存的利用率。
 - 为了保证插件的高效运行，VS Code使用了Dispose模式，大部分插件API都实现了IDisposable接口，生成的对象则会拥有一个dispose函数属性。
   
@@ -734,9 +734,9 @@
   }
   }
   ```
-- ## 4.2.  Event和Emitter
+## 4.2.  Event和Emitter
 - 在vscode中事件模块是一个比较基础，而且比较核心的一块内容，可以说是vscode应用程序的一块基石。
-- ### 4.2.1.  Event事件
+### 4.2.1.  Event事件
 - Event 接口规定了一个函数，当调用了这个函数，就表示监听了这个函数所对应的事件流。
 	- listener 参数是事件派发时将会被调用的回调函数，参数 e 为单个事件，换句话说， listener 就是事件的消费者
 	- thisArgs 参数是回调函数中 this 所指向的对象
@@ -807,7 +807,7 @@
 	- 可链式调用
 	- 缓存
 	- Promise 转事件等等
-- ### 4.2.2.  Emitter事件发射器
+### 4.2.2.  Emitter事件发射器
 - Emitter 类型暴露了两个重要方法：
 	- fire，从这个方法的函数签名就能看出它就是用来派发一个事件的，该方法的主要逻辑就是将 this._listeners 当中的保存的 listener 全部调用一遍（省略了部分分支逻辑和性能监控相关代码）
 	  
@@ -854,7 +854,7 @@
 	- 对外提供定义的事件
 	- 在特定时机向订阅者触发事件
 - 在Emitter的实现过程中，还实现了其他的一些场景，比如防抖、once等等。具体的解析可以参考：[https://github.com/wzhudev/blog/issues/40](https://github.com/wzhudev/blog/issues/40)
-- ### 4.2.3.  简单的Event-Emitter使用
+### 4.2.3.  简单的Event-Emitter使用
 - 事件的定义:（生产一个事件）
   
   ```
@@ -888,7 +888,7 @@
   }
   }
   ```
-- ### 4.2.4.  观察者模式（订阅-发布）
+### 4.2.4.  观察者模式（订阅-发布）
 	- Observer：抽象观察者，是观察者的抽象类，它定义了一个更新接口，使得在得到主题更改通知时更新自己。
 	- ConcrereObserver：具体观察者，实现抽象观察者定义的更新接口，以便在得到主题更改通知时更新自身的状态。
 - 【例】微信公众号
@@ -969,7 +969,7 @@
 - **使用场景**
 	- 对象间存在一对多关系，一个对象的状态发生改变会影响其他对象。
 	- 当一个抽象模型有两个方面，其中一个方面依赖于另一方面时。
-- ### 4.2.5.  小结
+### 4.2.5.  小结
 - 事件是什么，事件本身没有任何功能逻辑，事件的功能逻辑都在监听函数的处理中，事件提供的是一种**注册事件标识符、外界能注册某个事件发生时的回调（监听函数）、外界能够触发事件的能力、内部在事件发生时能执行监听函数、移出监听函数销毁事件等清理能力**，VSCode 将事件的清理做成了自动化的方式。
 - 类的具名化调用
 	- 通过new Emitter<IXXXEvent>()生产一个包含类型的事件，提供的get event()获得可以注册回调函数 listener 的事件接口，并且将这个 event 挂载在功能类XXXService的属性onXXXEvent上
@@ -977,7 +977,7 @@
 - 类的自动销毁：通过依赖的标准化注册流程，**一个类销毁时，自动分析依赖销毁依赖里相关的内容，做到了自动化的链式销毁。**
 	- 事件定义方的类销毁时：this._register(new Emitter<IXXXEvent>())将生产的事件_register 到自己的类上，收集了一个依赖，在自己的类 dispose 时调用 _register 里注册的事件 Emitter 的 dispose 方法，做到了自己销毁时，自己生产的事件也被销毁
 	- 事件监听方的类销毁时：监听方 xxxService 的类销毁 -> 调用 xxxService.dispose() -> 找到 xxxService 上 _register 的事件监听器的返回内容 -> 执行事件监听器返回内容 SafeDisposable.dispose -> 抹除了原始事件监听列表里对 xxxService 对该事件注册
-- ## 4.3.  通信机制
+## 4.3.  通信机制
 - Electron框架是一个典型的多进程多线程的框架，免不了需要去设计进程间的通信。
 - 接下来介绍一下VSCode中的一些关于通信方面的概念
 - 通信机制会有如下内容需要设计：
@@ -986,17 +986,19 @@
 	- 连接-Connection
 	- 服务端-IPCServer
 	- 客户端-IPCClient
-- ### 4.3.1.  通信概念释义
+### 4.3.1.  通信概念释义
   
-  | **概念名词** | **概念解释** | **作用** |
-  | **Protocol** | 通信协议 | 通信的基础协议规范 |
-  | **Channel** | 客户端频道 | 端与端之间进行信息传输的通道，类似于电台频道 |
-  | **ServerChannel** | 服务端频道 | 端与端之间进行信息传输的通道，类似于电台频道 |
-  | **ChannelClient** | 频道的客户端 | 客户端频道的管理 |
-  | **ChannelServer** | 频道的服务端 | 服务端频道的管理 |
-  | **Connection** | 连接 | 端与端之间的连接对应关系 |
-  | **IPCClient** | IPC 客户端 | 负责连接的建立以及 Channel 的注册和获取 |
-  | **IPCServer** | IPC 服务端 | 负责连接的建立以及 Channel 的注册和获取 |
+| **概念名词** | **概念解释** | **作用** |
+| --- | --- | --- |
+| **Protocol** | 通信协议 | 通信的基础协议规范 |
+| **Channel** | 客户端频道 | 端与端之间进行信息传输的通道，类似于电台频道 |
+| **ServerChannel** | 服务端频道 | 端与端之间进行信息传输的通道，类似于电台频道 |
+| **ChannelClient** | 频道的客户端 | 客户端频道的管理 |
+| **ChannelServer** | 频道的服务端 | 服务端频道的管理 |
+| **Connection** | 连接 | 端与端之间的连接对应关系 |
+| **IPCClient** | IPC 客户端 | 负责连接的建立以及 Channel 的注册和获取 |
+| **IPCServer** | IPC 服务端 | 负责连接的建立以及 Channel 的注册和获取 |
+
 - 协议（Protocol）
 	- 两个端之间进行消息通信的约定，比如我们是通过语言还是手语比划进行通信，需要通过协议进行约定。
 	- 在 VS Code 中，约定了最基础的协议范围包括发送和接收消息两个方法：
@@ -1015,7 +1017,7 @@
 	- 客户端 & 服务端之间进行通信依赖的连接。
 	- 在 VS Code 中一个连接其实是一对客户端与服务端的对应关系。
 - 上述接口和类的定义对应文件为：src/vs/base/parts/ipc/common/ipc.ts
-- ### 4.3.2.  实现示例
+### 4.3.2.  实现示例
   
   ![](../../assets/VSCode解析/008_1708998583271-d0834f61-54a8-43c4-9d1d-f72522c04aca.jpeg)
 - 请求实现（基于 IMessagePassingProtocol 协议）
@@ -1191,9 +1193,9 @@
   ```
   service.ping('hello world');
   ```
-- ### 4.3.3.  资料总结
+### 4.3.3.  资料总结
 - [https://developer.aliyun.com/article/1191616](https://developer.aliyun.com/article/1191616)
-- ## 4.4.  同步屏障
+## 4.4.  同步屏障
 - barrier 类通常指的是 TypeScript 或 JavaScript 中的 Barrier 类型，它用于控制异步操作的执行顺序。Barrier 类型是 vscode 扩展 API 中的一部分，用于确保异步操作在特定的顺序下执行，或者在所有操作都完成之后才执行某些操作。
 - Barrier 类型的主要作用包括：
 	- 同步异步操作：Barrier 可以用来同步多个异步操作，确保它们按照特定的顺序执行。这在需要等待多个异步操作完成后才能继续执行下一步的场景中非常有用。
@@ -1231,15 +1233,15 @@
 	  }
 	  }
 	  ```
-- # 5.  VSCode的关键机制和关键部分解析
-- ## 5.1.  IoC和DI
-- ### 5.1.1.  简要介绍
+# 5.  VSCode的关键机制和关键部分解析
+## 5.1.  IoC和DI
+### 5.1.1.  简要介绍
 - **控制反转（Inversion of Control）**是一种是面向对象编程中的一种设计原则，用来减低计算机代码之间的耦合度。其基本思想是：借助于“第三方”实现具有依赖关系的对象之间的解耦。
   
   ![](../../assets/VSCode解析/009_1695540765789-f62a4f13-ca6a-4c62-b1b7-2810c517cb84.webp)![](../../assets/VSCode解析/010_1695540773800-54593eba-df0e-49aa-8fde-3b3ad9ca417b.webp)
 - 由于引进了中间位置的“第三方”，也就是IOC容器，使得A、B、C、D这4个对象没有了耦合关系，齿轮之间的传动全部依靠“第三方”了，全部对象的控制权全部上缴给“第三方”IOC容器，所以，IOC容器成了整个系统的关键核心。
 - **依赖注入（Dependency Injection）**就是将实例变量传入到一个对象中。**控制反转**是一种思想，**依赖注入**是一种设计模式。IoC框架使用依赖注入作为实现控制反转的方式，但是控制反转还有其他的实现方式。
-- ### 5.1.2.  VSCode依赖注入简要介绍
+### 5.1.2.  VSCode依赖注入简要介绍
 - VSCode 的代码是围绕着各式各样的 service 组织起来的，这些 service 基本都定义在 platform 那一层，通过构造函数注入器（constructor injection）注入到 client 中。
 - 一个 service 需要两部分定义：1. service 接口定义 2. service 标志符。service 标志符是一个装饰器（Decorator是ES7的提案）并且必须和 service 接口同名。
 - 在VSCode的编码实现中，我们会发现实现一个服务所需要的通用步骤：
@@ -1256,7 +1258,7 @@
 - VSCode的依赖注入大致实现的原理就是：
 	- 第一次会将需要注入的服务形成一个有向图
 	- 第二次会遍历这个有向图然后生成对应的实例注入。使用图的数据结构可以清晰地看到依赖关系链路，并且能够快速识别出循环依赖问题。
-- ### 5.1.3.  基本用法
+### 5.1.3.  基本用法
 - 首先需要定义一个类并在其构造函数中声明依赖的服务
   
   ```
@@ -1383,7 +1385,7 @@
 - instantiationService 包含一个成员方法 createChild ，可以创建一个子容器，为了更好地划分依赖关系，子容器可以访问父容器中的服务实例，反之父容器则无法访问子容器的实例，当子容器中不存在所需要的服务实例时会调用 instantiationService._parent 获取父容器的引用并逐层往上查找依赖。
 - 以上是 VSCode 中实现依赖注入的基本用法，相比传统 Spring 等框架来说简单了不少，没有那么多种注入方式，不需要将依赖关系写到单独某个文件中，同时也提供了手动获取依赖及实例化的机制。
 - **总体来说，VSCode除了可以运用这种方式来实现Service的自动注入以外，还可以通过这种方式来自由地、灵活地加载在不同环境下的Service服务。**
-- ### 5.1.4.  实现原理
+### 5.1.4.  实现原理
 - 一开始调用 createDecorator 函数定义了一个服务的装饰器，用于在构造函数中声明依赖关系以方便注入依赖。createDecorator 的主要作用是返回一个装饰器
 - ```
   export function createDecorator<T>(serviceId: string): { (...args: any[]): void; type: T; } {
@@ -1437,10 +1439,10 @@
   MyClass['$di$target'] = MyClass;
   ```
 - 对于被装饰器装饰过的入参，会直接通过IoC容器被注入到对应的类中去。
-- ### 5.1.5.  资料总结
+### 5.1.5.  资料总结
 - [https://zhuanlan.zhihu.com/p/60228431](https://zhuanlan.zhihu.com/p/60228431)
-- ## 5.2.  AMD机制
-- ### 5.2.1.  AMD和CMD的异同点
+## 5.2.  AMD机制
+### 5.2.1.  AMD和CMD的异同点
 - AMD规范采用异步方式加载模块，模块的加载不影响它后面语句的运行。所有依赖这个模块的语句，都定义在一个回调函数中，等到加载完成之后，这个回调函数才会运行。这里介绍用require.js实现AMD规范的模块化：用require.config()指定引用路径等，用definde()定义模块，用require()加载模块。
 - 首先我们需要引入require.js文件和一个入口文件main.js。main.js中配置require.config()并规定项目中用到的基础模块。
   
@@ -1532,7 +1534,7 @@
     var sum = math.add(1+2);
   });
   ```
-- ### 5.2.2.  vscode-loader
+### 5.2.2.  vscode-loader
 - 在 vscode 的加载过程中，有这样一行代码值得注意，它位于 main.js 文件中，而这是 Electron App 运行的入口文件：
   
   ```
@@ -1602,18 +1604,18 @@
 	- 创建了一个 ModuleManager，即模块管理器，它用于按照正确的顺序来解析 js 文件并执行
 	- 覆盖了全局作用域中的 define 以及 require 变量（node 原生 require 变量的值被保存在 _nodeRequire 变量中）
 - **总体来说，vscode-loader使用了IIFE，实现了对不同环境下的js代码的模块依赖加载。**
-- ### 5.2.3.  资料总结
+### 5.2.3.  资料总结
 - [https://zhuanlan.zhihu.com/p/367639259](https://zhuanlan.zhihu.com/p/367639259) （vscode-loader）
 - vscode-loader源代码仓库：[https://github.com/microsoft/vscode-loader](https://github.com/microsoft/vscode-loader)
-- ## 5.3.  LSP和DAP
-- ### 5.3.1.  LSP协议
+## 5.3.  LSP和DAP
+### 5.3.1.  LSP协议
 - LSP语言服务协议（Language Server Protocol）定义了一套编辑器或IDE与语言服务器之间的通信协议，用于实现诸如自动补全、代码跳转、查找引用等功能。通过这样的标准化协议，一个语言服务可以服用在多种开发工具之中，同时开发工具也只需要付出较小的代价就能实现多语言支持。
 - 为了解决这些问题，微软提供了语言服务器协议(Language Server Protocol)意图为语言插件和编辑器提供社区规范。这样一来，语言服务器就可以用任何一种语言来实现，用协议通讯也避免了插件在主进程中运行的高开销。而且任何LSP兼容的语言插件，都能和LSP兼容的代码编辑器整合起来，LSP是语言插件开发者和第三方编辑器的共赢方案。
 - 在 VS Code 中，语言服务器有两部分：
 	- 语言客户端：用 JavaScript / TypeScript 编写的普通 VS Code 扩展。此扩展可以访问所有VS Code 命名空间 API。
 	- 语言服务器：在单独进程中运行的语言分析工具。
 - LSP官网：[https://microsoft.github.io/language-server-protocol/](https://microsoft.github.io/language-server-protocol/)
-- ### 5.3.2.  实现LSP协议
+### 5.3.2.  实现LSP协议
 - 官方给了一个LSP协议实现的Demo，[https://github.com/Microsoft/vscode-extension-samples/tree/main/lsp-sample](https://github.com/Microsoft/vscode-extension-samples/tree/main/lsp-sample)
 - 可以看到整体文件结构如下：
   
@@ -1961,12 +1963,12 @@
   // 监听连接
   connection.listen();
   ```
-- ### 5.3.3.  DAP协议
+### 5.3.3.  DAP协议
 - 调试适配器协议（DAP）背后的想法是抽象开发工具的调试支持与调试器或运行时通信协议的方式。对于现有的调试器想要去快速去实现这套协议是不现实的，故我们宁愿去实现一个调试的中间层，即一个调试适配器，去使现有的调试器去适应这套调试适配器协议。 调试适配器协议让开发工具实现通用调试器成为可能，同时对应的调试器也可以通过调试适配器与不同的调试器通信。调试适配器可以在多个开发工具中重复使用，这大大减少了在不同工具中支持新调试器的工作量。
   
   ![](../../assets/VSCode解析/011_1695542520394-56a8510e-50e1-42ce-9d17-f7032b575c1a.png)
 - 从图可以看出，从左侧调试UI消息到达对应调试器（Debugger）中间通过Adaptor层统一进行消息的转换，一旦调试相关的消息通讯协议达到一定完成度，工具侧便可无需进行任何修改支持多个调试器中的调试逻辑。
-- ### 5.3.4.  DAP实现解析
+### 5.3.4.  DAP实现解析
 - 当我们在vscode中启动调试模式，实则执行了下面的command
   
   ```
@@ -2050,7 +2052,7 @@
   ```
 - DAP流程（[https://link.zhihu.com/?target=https%3A//microsoft.github.io/debug-adapter-protocol/overview](https://link.zhihu.com/?target=https%3A//microsoft.github.io/debug-adapter-protocol/overview)）
 - ![](../../assets/VSCode解析/012_1709987768337-f1eeae50-e8fd-465d-b59e-18b644587a3e.png)
-- ### 5.3.5.  DAP和DA
+### 5.3.5.  DAP和DA
 - DAP (Debug Adapter Protocol)具体的数据格式参考[这里](https://link.zhihu.com/?target=https%3A//microsoft.github.io/debug-adapter-protocol/specification)
 - DA（Debug Adapter）DA需要做些什么来通过DAP与vscode通信呢？
 - 首先我们先来看看DA的目录结构
@@ -2133,8 +2135,8 @@
   }
   .....
   ```
-- ## 5.4.  Extension机制（扩展插件机制）
-- ### 5.4.1.  插件的加载
+## 5.4.  Extension机制（扩展插件机制）
+### 5.4.1.  插件的加载
 - **插件宿主进程的加载**
 - 在src\vs\workbench\services\extensions\electron-sandbox\nativeExtensionService.ts文件中fork渲染进程，实例化ExtensionHostManager
   
@@ -2218,7 +2220,7 @@
 	- _doActivateExtension是真正操作激活插件的函数方法
 	- _getEntryPoint读取插件中的package.json中main字段的入口函数
 	- AbstractExtHostExtensionService._callActivate插件入口加载完毕之后，触发active函数
-- ### 5.4.2.  插件宿主进程启动
+### 5.4.2.  插件宿主进程启动
 - 所谓插件主进程其实都是运行在插件宿主进程内的一个函数方法而已。因此可以说插件主进程都是运行在同一个进程中的。插件宿主进程又是一个工具进程，也可以认为是一个运行在nodejs中的进程。
 	- 众所周知，Electron框架中分为三种进程，一种是主进程，可以使用Electron中的api；一种是render进程，也就是渲染进程，可以使用一部分Electron中的api，加载了页面内容之后，就转为了v8引擎的环境；最后一种也就是跟render进程同一个级别的进程，也就是工具进程，是一种可以近似于视为运行在nodejs环境下的进程。
 - 插件宿主进程在主进程的起始位置在src\vs\workbench\workbench.desktop.main.ts位置中的 第88行位置。这是一个import文件的命令，因此进入到这个文件 src\vs\workbench\services\extensions\electron-sandbox\nativeExtensionService.ts之后，看到最后一行：
@@ -2730,7 +2732,7 @@
 - 在这里面就可以看到最最关键的一步了： extensionModule.activate.apply(scope, [context]);
 - 这一步就是启动插件的步骤了。这也是为什么插件中，入口文件的起始函数名字必须要activate。这里也解释了为什么vscode模块可以被引入到插件中。因为本质上，插件主进程就是运行在一个由vscode构建上下文的方法。
 - 到此为止，其实就可以基本确定和知道，所有插件的主进程都是在一个进程中的。因此，插件的主进程只不过是插件宿主进程中的一个线程罢了。如果线程过多，插件过多，势必会影响到应用的运行。
-- ### 5.4.3.  奇特的vscode模块
+### 5.4.3.  奇特的vscode模块
 - 在编写插件的时候，会经常用到vscode这一个模块。实际上这是一个虚拟模块，是不存在的。
 - 通过对require('vscode')的过程进行debug，可以发现问题。
   
@@ -2770,11 +2772,11 @@
   ```
 - Module._load()方法被劫持了，遇到vscode返回一个apiImpl虚拟模块。注意，每个插件拿到的VSCODE  API都是单独的实例。
 - 从上面插件宿主进程的启动流程中也可以一窥究竟。vscode模块实际上就是一个d.ts。就好比是C++中的头文件，只是声明了有哪些方法可以调用，以及这些方法中有什么样的参数。实际实现并不在其中。
-- ### 5.4.4.  有限扩展的插件
+### 5.4.4.  有限扩展的插件
 - VSCode 中对外的插件是 extension，使用的都是 VSCode 开放的 api 来交互，能使用的能力是被约束和规范化的。而内部内置的插件是 contrib，它通过调用一系列更加底层的 API 来扩展 VSCode 的能力，代码在相应层的 contrib下存放。
 - 也就是说，在VSCode内部存在着两部分的扩展机制。这里就可以更加深入的去研究插件和框架的设计边界和协同。
-- ## 5.5.  VSCode进程间通信构建过程详解
-- ### 5.5.1.  基于MessagePortMain（通信桥）的通信实现
+## 5.5.  VSCode进程间通信构建过程详解
+### 5.5.1.  基于MessagePortMain（通信桥）的通信实现
 - 根据[Electron的文档](https://www.electronjs.org/zh/docs/latest/api/message-port-main)，我们可以知道，在Electron框架中实现进程间通信有两种方式，第一种是常见的IPCMain和IPCRender，这是主进程和渲染进程或者是工具进程（UtilityProcess）的通信通道，特点是通信所有权不可转让。第二种就是MessagePortMain，也就是通信桥。其最大的特点就是通信所有权可以转让，实现更加灵活。
 - 看如下的源码：
   
@@ -2788,7 +2790,7 @@
   ```
 	- 这段代码是在主进程中运行的。主要的功能就是创建一个和子进程联通的通信桥，然后将主进程端的通信所有权移交给其他进程。
 - 第一种通信实现，是基于Electron IPC的，而第二种则是基于Node IPC了。这也是5.3节中为什么渲染进程和共享进程以及渲染进程和Extension Host等之间的通信是Node IPC。这是因为主进程不仅创建了对应的子进程，而且通过这种通信桥的通信实现，将对应的沟通通道转接了其他的进程。
-- ### 5.5.2.  Caller-Service机制
+### 5.5.2.  Caller-Service机制
   
   ![](../../assets/VSCode解析/014_1709349158444-2597db9a-32ce-4e0b-a3a6-eeaa5aee1061.png)
 - VSCode的很多概念都被包装成了Service，因此这一小节讲一下Caller-Service机制，即服务调用的最基本的机制。
@@ -2798,7 +2800,7 @@
 	- IServerChannel是一个与IChannel相对应的请求处理者，IChannelServer是根据传过来的消息，将请求发送给对应ServerChannel处理的请求路由。
 	- Service和Caller就是分别基于IServerChannel和IChannel构建出来的具体的服务逻辑。
 	- Caller-Service机制就是一个请求-响应-处理响应的单向消息传递机制。
-- ### 5.5.3.  ChannelClient-ChannelServer源码解析
+### 5.5.3.  ChannelClient-ChannelServer源码解析
 - 首先看ChannelClient的源码：
   
   ```
@@ -3244,7 +3246,7 @@
 	- 上述也是一个比较通用的ChannelServer的实现。可以看到了ChannelServer实现了IChannelServer接口，也就是实现了registerChannel这个方法。这个方法比较简单，也就是向ChannelServer内的channels Map注册对应的ServerChannel，也就是处理频道。对过来的消息，也会根据不同的标识进行处理。
 	- 在构造函数中，也可以看到和Client一样的行为，那就是对信道进行onMessage的监听。
 	- 除此之外，还需要向Client发送一个初始化信息。
-- ### 5.5.4.  一对一通信和一对多通信
+### 5.5.4.  一对一通信和一对多通信
 - 在上述描述的基础上，我们可以看到了一个比较完整的单向通信方式，也就是Caller-Service机制。那么如何实现一对一的双向通信呢？
 - 很简单，让一个对象同时具有ChannelServer和ChannelClient就可以了。
 - 这时候就会有一个新的概念，那就是IPCClient（IPC Client）。这里和网上有一些资料描述的不一样，那就是一对IPC Client就可以具有一对一的通信，而不是非要一个Client对应一个Server。后者的说法很容易造成误解。
@@ -3458,7 +3460,7 @@
   }
   ```
 	- 可以看到源码中IPCServer不仅对Connection进行了管理，还有单个IPC Client的功能，具体原因是因为主进程还需要跟共享进程进行通信，所以这里也有一部分点对点的通信，因此IPC Server不仅有管理IPCClient的功能，还有单个IPCClient的具体功能。
-- ### 5.5.5.  VSCode进程通信构建流程
+### 5.5.5.  VSCode进程通信构建流程
 - 主进程启动，构建一个IPCServer，
 - 主进程-共享进程
 	- 主进程 fork 共享进程，两者构建基于Electron IPC的通信，主进程侧通过闭包的形式将连接共享进程的方式暴露。
@@ -3471,10 +3473,10 @@
 	- 渲染进程生成ResponseChannel，向主进程请求创建不同的工具进程。
 	- 主进程在收到请求之后，通过上述提及的通信桥通信机制，fork新的子进程，并将通信通道所有权移交给渲染进程。
 - 综上所属：IPCServer只存在于主进程和共享进程中，渲染进程中没有IPCServer，其与不同工具进程间的通信都是一对一式的，并且包装成了不同的Service提供服务。
-- ### 5.5.6.  资料总结
+### 5.5.6.  资料总结
 - [https://zhuanlan.zhihu.com/p/360106947](https://zhuanlan.zhihu.com/p/360106947)
-- ## 5.6.  Remote SSH解析
-- ### 5.6.1.  Remote SSH远程建链流程
+## 5.6.  Remote SSH解析
+### 5.6.1.  Remote SSH远程建链流程
 - 1. 通过SSH远程到服务器上下载Code-Server
 	- 根据host、port、username、password或者可信的public-key通过ssh远程到服务器下载code-server
 	- 解压、启动
@@ -3685,15 +3687,15 @@
 	- 这个设备文件是后续用来链接到本地local的。
 - 3. 在本地寻找一个合适的端口，或者也生成一个socket文件，用于本地与远程进行链接的。
 - 4. 最后通过ssh技术，实现了local port->socket port->remote port的串联链接，至此为止，基本的链接已经建立完成。
-- ### 5.6.2.  OpenSSH 插件源码
+### 5.6.2.  OpenSSH 插件源码
   
   [https://github.com/jeanp413/open-remote-ssh](https://github.com/jeanp413/open-remote-ssh)
-- # 6.  VSCode架构分析
+# 6.  VSCode架构分析
 - VSCode源码地址：[https://github.com/microsoft/vscode](https://github.com/microsoft/vscode)
 - VSCode文档地址：[https://code.visualstudio.com/docs](https://code.visualstudio.com/docs)
-- ## 6.1.  VSCode界面设计
+## 6.1.  VSCode界面设计
 - ![](../../assets/VSCode解析/016_1695539033527-fb1e9e29-faec-4b7f-8751-cd13a90c2f2f.png)
-- ## 6.2.  VSCode软件产品形态
+## 6.2.  VSCode软件产品形态
 - VSCode一共有三种形态：
 	- 客户端形态：windows、linux、macos三种主流操作系统的客户端
 	- server形态：用于构建vscode的网页版，另外ssh版本也需要在远端建立起一个server版的vscode
@@ -3702,8 +3704,8 @@
 - 这也就是实现了渲染和工作空间分离的好处。也可以看出来VSCode这个产品设计的精巧之处。
   
   ![](../../assets/VSCode解析/017_1719071869495-d0ec4a87-d3ff-4455-8045-1b8072c8a074.png)
-- ## 6.3.  启动流程（TLDR）
-- ### 6.3.1.  客户端形态
+## 6.3.  启动流程（TLDR）
+### 6.3.1.  客户端形态
 - VSCode是基于typescript语言开发的。因此，在桌面的状态下，启动会通过node out/main.js来启动整个VSCode的应用程序。而通过对源码中的tsconfig.json来看，out/main.js这个文件是由src/main.js而来的。因此可以去看这个文件。
 - 在这个文件中，可以看到这样一段代码
 - ```
@@ -4039,7 +4041,7 @@
   ```
 - 看到这一行就意味这，在这个空窗口渲染的过程中，会去加载workbench.js文件。而这个文件就是渲染进程内主要执行的代码文件了。
 - 在workbench.js这个文件中，最最最重要的，就是提示我们，vscode的渲染进程使用bootstrap-window.js这个模块，加载了'vs/workbench/workbench.desktop.main','vs/nls!vs/workbench/workbench.desktop.main','vs/css!vs/workbench/workbench.desktop.main'这三个文件，其中workbench.desktop.main就是定义了这个窗口内各类元素行为的代码文件，其余两个是国际化和渲染相关的css文件。至此为止，vscode比较重要的加载顺序和大致框架就结束了，接下来就是各个进程加载的细节了。
-- ### 6.3.2.  Server和CLI形态
+### 6.3.2.  Server和CLI形态
 - Server版、Server-CLI版以及CLI版都是没有界面的VSCode的形态。
 - 可以说，这几个形态都是为了VSCode实现多种情况下的开发而存在的。比如：Server版是为了SSH远程链接而诞生的。
 - 以Server版的启动流程为例：
@@ -4060,8 +4062,8 @@
 	- 此外，这个Server还监听了其他的很多一些事件用于其他的用途。
 	- 其他的入口流程跟上面的客户端形态差不多。
 	- 特别提一下关于SSH如何使用的。我想应该是通过SSH链接到目标服务器了之后，下载Server，启动Server，然后使用Render Process去远程链接这个Server接口。可以说下图的进程架构图里面，Extension Host Process和File Watcher Process变成了远程的一个Server管理的进程了。
-- ## 6.4.  VSCode的进程架构
-- ### 6.4.1.  桌面版VSCode进程架构
+## 6.4.  VSCode的进程架构
+### 6.4.1.  桌面版VSCode进程架构
   
   ![](../../assets/VSCode解析/018_1708783486463-ae551d0b-cc99-46f7-b21a-d5147c5ce1f0.png)
 - Main Process（主进程）：是VSCode的入口进程，负责窗口管理、进程间通信、自动更新等全局任务。是一个唯一的进程，即即使开启多个窗口都是只有一个VSCode主进程。
@@ -4070,7 +4072,7 @@
 - Extension Host Process（插件宿主进程/插件主机进程）：本质上是一个由主进程启动、渲染进程管理的插件管理器。该进程可以运行满足触发条件的插件进程。插件在启动过程中，插件被禁止直接访问UI。
 - Debugger Process（调试进程）：这是一个特殊化的插件
 - Search Process：搜索是一类计算密集型的任务，单开进程保证软件整体的体验和性能。
-- ### 6.4.2.  SSH Remote进程架构
+### 6.4.2.  SSH Remote进程架构
   
   ![](../../assets/VSCode解析/019_1727941354106-fdded3ac-abd1-462e-904a-28c44bdac6aa.png)
 - SSH Remote是使用SSH协议构建的通信通道对远程服务器代码进行处理的一种形态，与之类似的还有Tunnel、Web形态，他们使用的通信协议不太一样而已。
@@ -4084,8 +4086,8 @@
 	- VSCode中的资源管理，包括文档读写、文件树的读写等功能都是在主进程和Render Process中实现的，是和Code-Server进行通信获取的，Extension Host则是和Render Process一一对应的。插件、终端等功能都是通过Extension Host进程来实现的。
 	- 多次使用同一个账户登录同一个服务器，只会创建同一个Code-Server进程，其他的Server端进程，会一一和Client的Render Process创建。
 - Server端也可以直接切换成Web版，也就是在Client端只保留一个Render Process，也就是浏览器的一个tab页面。
-- ## 6.5.  VSCode源代码结构
-- ### 6.5.1.  一级目录结构
+## 6.5.  VSCode源代码结构
+### 6.5.1.  一级目录结构
 - build            编译构建脚本
 - extensions  VSCode内置插件
 - resources    平台相关静态资源，图标等
@@ -4095,7 +4097,7 @@
 - test             测试套件
 - gulpfile.js    gulp task
 - product.json  App meta 信息
-- ### 6.5.2.  源代码下主要的目录
+### 6.5.2.  源代码下主要的目录
 - src/vs：分层和模块化的 core
 	- base: 通用的公共方法
 	- code: VSCode应用主入口
@@ -4106,12 +4108,12 @@
 		- contrib：是向外拓展功能性API的文件夹
 	- ~~languages: 历史版本中的语言插件目录，现在都迁移至/extentions~~
 - src/typings: 公共基础类型
-- ### 6.5.3.  Editor文件夹
+### 6.5.3.  Editor文件夹
 - vs/editor文件夹不能有任何对node和electon-browser的依赖
 - vs/editor/contrib编辑器内部的扩展文件夹，依赖browser，可打包进 VSCode或者独立编辑器
 - vs/editor/standalone 独立编辑器代码，任何代码不得依赖该目录
 - vs/workbench/contrib/codeEditor 打包进 VSCode的目录
-- ### 6.5.4.  Workbench工作台
+### 6.5.4.  Workbench工作台
 - VSCode工作台（vs/workbench）包含有很多特性以提供丰富的开发体验。比如全文搜索，git 和 debug。工作台核心不得直接依赖扩展包，VSCode使用一种内部机制将这些扩展注册到工作台。
 - 所有的工作台扩展（Contrib）都必须包含在vs/workbench/contrib，该目录有以下约定：
 	- vs/workbench/contrib目录下的代码不得依赖任何文件夹外部代码
@@ -4120,7 +4122,7 @@
 	- 一个 Contrib不得依赖其他 Contrib的非API内部文件
 	- 即使 Contrib可以调用另一个 Contrib的出口 API，也要审慎的考虑，应尽量避免两个 Contrib互相依赖
 - vscode界面组件的的源码位置在workbench/browser/parts下。每一个文件夹对应不同的组件
-- ### 6.5.5.  源代码文件夹规范
+### 6.5.5.  源代码文件夹规范
 - 内核里面每一层代码都会遵守 electron 规范，按不同环境细分文件夹:
 	- common: 公共的 js方法，在哪里都可以运行的
 	- browser: 只使用浏览器 API 的代码，可以调用 common
@@ -4129,9 +4131,9 @@
 	- electron-main: 使用 electron 主线程和 NodeJS API 的代码，可以调用 common， node
 	- test: 测试代码
 	- electron-sandbox：是用于desktop的一些方法，这里面除了有渲染进程所依赖的内容方法之外，还有共享进程、工具进程所依赖的一些方法，需要进行甄别。
-- # 7.  VSCode构建说明
-- ## 7.1.  Windows平台
-- ### 7.1.1.  编译工具准备
+# 7.  VSCode构建说明
+## 7.1.  Windows平台
+### 7.1.1.  编译工具准备
 - Nodejs：最新VsCode代码官方要求Node.JS版本 >=18.15.x and <19
 - Yarn：官方要求Yarn版本号 >=1.10.1 and <2。需要全局安装
 - Python：Python的版本需要安装>=3.6以上的版本，确保要完整的安装python。
@@ -4143,7 +4145,7 @@
 	- 另外，如果在后面的过程中出现了Warning MSB8038和Fatal error LINK1181的问题，需要在这个阶段安装一下一个单个组件。
 	  
 	  ![](../../assets/VSCode解析/021_1702090578353-1442c3d4-d9e7-4447-9127-1fac13e58ce4.png)
-- ### 7.1.2.  编译过程
+### 7.1.2.  编译过程
 - 另外打开一个cmd窗口，进入vscode代码目录，执行yarn命令。第一次的话这个过程时间比较长，且需要翻墙。上述提到的问题也可能在这个阶段发生。这个阶段其实是在下载项目所需要的代码库。如果向加快速度，可以将yarn.lock中的国外地址改为国内的yarn源地址即可。
 - 完成之后，执行命令 **yarn run watch **进行编译，过程可能会较久，也可以执行**yarn compile**。编译完成后显示如下：
   
@@ -4154,7 +4156,7 @@
   ![](../../assets/VSCode解析/023_1702090762965-2af1c7ea-145e-4c5f-949d-4c32d15145d1.png)
   
   ![](../../assets/VSCode解析/024_1702090767731-e1825163-375e-4023-8b08-1cb8b807e03b.png)
-- ### 7.1.3.  打包过程
+### 7.1.3.  打包过程
 - 1. 安装打包工具 gulp ：npm install gulp -g
 - 2. 自研插件使用 yarn 命令下载依赖，不要使用 npm install，否则在编译绿色可执行文件时会出现依赖包异常；
 - 3. 拷贝插件完成后，在VsCode源码目录中重新执行 yarn、yarn run watch及运行.\scripts\code.bat，看下插件是否编译进去了；
@@ -4165,8 +4167,8 @@
   
   ![](../../assets/VSCode解析/026_1702090854457-84c4f12d-a13c-4315-b324-88b196789008.png)
 - 6. 完成步骤4后，在源码目录下执行命令yarn gulp vscode-win32-x64-user-setup ，会在.build\win32-x64\user-setup目录下出现VSCodeSetup.exe安装文件，双击即可安装。
-- ## 7.2.  Linux平台-Debian/Ubuntu
-- ### 7.2.1.  编译工具准备
+## 7.2.  Linux平台-Debian/Ubuntu
+### 7.2.1.  编译工具准备
 - 首先基于6.1.1节的内容安装（windows-build-tools除外）。在linux的平台下，需要再安装一些C++的工具。
 - 在linux的环境下，还需要安装一些编译所用的包或模块。
 - 命令为：（这个命令是针对debian系列内核的）
@@ -4179,7 +4181,7 @@
 - 在linux环境下安装python可以参考：
   
   [https://blog.csdn.net/wudi1107/article/details/123715139?ops_request_misc=%257B%2522request%255Fid%2522%253A%2522170606330816800188551900%2522%252C%2522scm%2522%253A%252220140713.130102334.pc%255Fall.%2522%257D&request_id=170606330816800188551900&biz_id=0&utm_medium=distribute.pc_search_result.none-task-blog-2~all~first_rank_ecpm_v1~rank_v31_ecpm-4-123715139-null-null.142^v99^pc_search_result_base5&utm_term=debian%20%E5%AE%89%E8%A3%85python3&spm=1018.2226.3001.4187](https://blog.csdn.net/wudi1107/article/details/123715139?ops_request_misc=%257B%2522request%255Fid%2522%253A%2522170606330816800188551900%2522%252C%2522scm%2522%253A%252220140713.130102334.pc%255Fall.%2522%257D&request_id=170606330816800188551900&biz_id=0&utm_medium=distribute.pc_search_result.none-task-blog-2~all~first_rank_ecpm_v1~rank_v31_ecpm-4-123715139-null-null.142%5ev99%5epc_search_result_base5&utm_term=debian%20%E5%AE%89%E8%A3%85python3&spm=1018.2226.3001.4187)
-- ### 7.2.2.  编译打包过程
+### 7.2.2.  编译打包过程
 - 和windows平台一样，需要首先执行yarn、yarn compile这两个命令。待顺利通过之后，再执行后续的一些命令。
 - 不知道gulp有什么任务命令可以通过执行yarn run gulp --tasks来查看有什么样的命令
 - 在编译之前，需要修改一下vscode/build/linux/dependencies-generator.ts文件内的第89行。直接将第89行注释掉。如果已经生成了js文件，那就在对应的dependencies-generator.js中将该行注释掉。这里注掉的原因就是，如果不注掉，那么会导致打包失败，因为没办法复现vscode官方的打包环境。
@@ -4190,22 +4192,22 @@
 - 如果要编译的是linux的server版，直接执行一条就可以了：
 	- yarn run gulp vscode-reh-web-linux-x64
 - 在执行了prepare-deb之后，会在项目根目录下的.build/linux/deb/amd64下产生一个vscode-amd64的文件夹，这就是DEB包在打包压缩之前的形态。执行了build-deb命令之后，会在项目根目录下的.build/linux/deb/amd64/deb看到打完包的deb包。在gulp vscode-linux-x64执行完之后，会在项目代码的同级目录下生成一个linux的绿色版，直接进入到该目录下执行对应的脚本就可以启动了。
-- ## 7.3.  MacOS平台
-- ### 7.3.1.  编译工具准备
+## 7.3.  MacOS平台
+### 7.3.1.  编译工具准备
 - 在Macos下要准备的起始很简单，首先基于6.1.1节的内容安装（windows-build-tools除外），然后再Maxos的机子里再安装一个xcode就可以了。
-- ### 7.3.2.  编译打包过程
+### 7.3.2.  编译打包过程
 - 和windows平台一样，需要首先执行yarn、yarn compile这两个命令。待顺利通过之后，再执行后续的一些命令。
 - 然后进入到项目的根目录下，顺序执行以下的命令：（下列命令中的yarn run gulp和gulp这两种可以相互代替，使用gulp的前提是已经全局安装了gulp这个工具）
 	- yarn run gulp vscode-darwin-x64
 	- yarn run gulp vscode-darwin-arm64
 - 只需要执行这两条命令就可以了。这里需要注意的是，如果要更换图标，需要将png的图标转化为icns图标。
-- ## 7.4.  注意点
+## 7.4.  注意点
 - 在打包的过程中，曾经因为一些原因删除了yarn.lock这个文件，然后重新yarn。会出现在yarn compile的过程中，报错导致打包过程中断的情况发生。这里的绝大部分原因是引用了很多的包之后，导致的包的新版本之间的冲突。这时候，可以直接使用vscode源码中的yarn.lock就可以规避这个问题。
-- ## 7.5.  小结
+## 7.5.  小结
 - 从明白和理解VSCode的打包过程可以看出来，VSCODE的设计是相当紧凑和精巧的。通过不同的gulp打包任务的组合，可以打出vscode的web、windows、linux、macos版。从形式上来说，基本上兼顾了所有的编辑器的场景，并且结合SSH现成的技术，实现了远端操作项目的目的。
 - 理解vscode也可以从打包开始，找到每种形式的开端，也是可以慢慢花时间去理解vscode的源码结构。
-- # 8.  VSCode关键代码解析
-- ## 8.1.  共享进程
+# 8.  VSCode关键代码解析
+## 8.1.  共享进程
 - Shared Process的启动是通过闭包实现的。在入口的app.ts中有一段这样的代码
   
   ```
@@ -4244,7 +4246,7 @@
   ```
 	- 上面的代码主要就是两个功能，一个就是返回一个共享进程的客户端，也就是可以和共享进程进行通信的通信桥对象；另外一个就是等待共享进程准备好了之后，就返回上述客户端的功能。
 	- 可以看到上述代码中，还有一个whenReady的方法，这个方法的具体内容为：
-- ## 8.2.  渲染进程加载页面
+## 8.2.  渲染进程加载页面
 - 在 5.3 节中讲述了vscode进程架构。这一小节主要讲述渲染进程是如何加载出对应页面的。
 - 在源码中，一般会使用createBrowserWindow这个electron的api来创建渲染进程。也仅有electron-main进程可以创建渲染进程（render process）。
 - 例如：issueExplore渲染进程的创建
@@ -4416,8 +4418,8 @@
   ```
 - 主要的逻辑就在第13-15行。这里面就点明了这个渲染进程中会加载哪个文件。并且在加载之后，会执行该文件中的startup函数。因此，需要我们在定义这个文件的时候，在这个文件中一定需要定义一个startup函数，而且还要export出来。也就意味着startup函数就是这个渲染进程的主函数。configuration参数就是这个主函数的参数。需要与issueReporterWindowConfigUrl参数对应起来。
 - 在对应的startup中就可以添加对应的事件添加，事件响应相关的函数。
-- # 9.  VSCode插件开发实践
-- ## 9.1.  第一个插件
+# 9.  VSCode插件开发实践
+## 9.1.  第一个插件
   
   在开始开发VSCode之前，需要安装Nodejs。Nodejs的安装在Windows上比较简单，只需要从官网上下载安装。
   
@@ -4449,7 +4451,7 @@
 - 注意：如果在创建项目时，出现了以下问题。可以通过使用管理员权限在shell中输入  **set-ExecutionPolicy RemoteSigned **来解决问题。
   
   ![](../../assets/VSCode解析/028_1695225724102-2942f4fc-dcb4-410e-a66f-6d94bf998bef.png)
-- ## 9.2.  使用React开发WebView
+## 9.2.  使用React开发WebView
 - React相关的框架说白了其实就是将虚拟DOM转化为真实DOM的一系列的js文件。因此，如果想要将react引入到vscode插件中去，需要做两步：第一步，开发一个React的前端项目，主要处理前端的节点和路由相关的内容。第二步，将入口文件作为一个地址传给前端的页面。
 - 可以设置一个Provider，一个页面的tsx。
 - ```
@@ -4521,7 +4523,7 @@
   export default Common
   ```
 - 这里我还使用了webpack，将一系列的tsx转化为一个js。这里需要将extension和webview的代码分开，不能混淆在一起，因为两者的环境是不一样的。
-- ## 9.3.  Hover使用方法
+## 9.3.  Hover使用方法
 - 具体的参考可以查看vscode api中的registerHoverProvider方法。
 - [https://code.visualstudio.com/api/references/vscode-api#languages](https://code.visualstudio.com/api/references/vscode-api#languages)
 - 这里主要讲的就是关于如何在hover中向调用的command传递参数。
@@ -4567,7 +4569,7 @@
   });
   ```
 - 其中provideHover方法中的几个函数，分别就是代表了document文档对象，position光标位置以及取消的Token。
-- ## 9.4.  CodeLens的使用
+## 9.4.  CodeLens的使用
 - CodeLens就是在editor上会在正式的文本中间出现一些类似提示词一样的内容。
 - CodeLens主要可以通过implements vscode的CodeLensProvider来实现。
   
@@ -4600,7 +4602,7 @@
   }
   ```
 - 上述代码中的$(run)部分，在渲染的时候，就会被渲染成一个启动一样的小图标。如果注册的CodeLens中，command部分的命令没有被注册，那么这个就不会被启动命令执行。
-- ## 9.5.  DecorationType的使用
+## 9.5.  DecorationType的使用
 - DecorationType的运用很简单，直接可以通过editor的setDecoration就可以使用。
 - DecorationType可以被称为是editor上的样式渲染。可以对editor上的任何一个位置进行样式上的改变和装饰。
 - 如果我想要为某个段落加个装饰，可以通过以下的代码来实现：
@@ -4614,15 +4616,15 @@
   ```
   currentFileEditor.setDecorations(this.stateDecorationTypes.passed, []);
   ```
-- # 10.  其他设计实践
-- ## 10.1.  Web Shell/Remote Shell设计
+# 10.  其他设计实践
+## 10.1.  Web Shell/Remote Shell设计
 - [Web Shell的设计与实现](../桌面应用/Web%20Shell的设计与实现.md)
-- ## 10.2.  Open VSX
+## 10.2.  Open VSX
 - Open VSX是一个供应商中立的开源替代品,用于Visual Studio Marketplace。它提供了一个管理VS Code扩展的服务器应用程序、一个类似于VS Code Marketplace的Web应用程序,以及一个类似于vsce的用于发布扩展的命令行工具。官方链接：[https://open-vsx.org/](https://open-vsx.org/)
   
   ![](../../assets/VSCode解析/029_1729221674600-6c9d95fb-176c-4947-80ae-974c7f21c774.png)
 - 最大的作用就是用于代替微软的vscode插件市场。也可以做私有部署。
-- ### 10.2.1.  部署
+### 10.2.1.  部署
 - 部署使用的docker部署的。直接使用docker-compose进行部署就可以了。
 - docker-compose.yaml
   
@@ -4801,7 +4803,7 @@
 	  ```
 	  docker compose exec cli yarn load-extensions n
 	  ```
-- ### 10.2.2.  发布插件
+### 10.2.2.  发布插件
 - 检查ovsx版本
   
   ```
@@ -4827,7 +4829,7 @@
   npx ovsx create-namespace red
   npx ovsx publish redhat.vscode-yaml-0.10.1.vsix
   ```
-- ### 10.2.3.  配置vscode
+### 10.2.3.  配置vscode
 - 直接修改vscode应用程序下的product.json的内容就可以连上。
   
   ```
@@ -4858,7 +4860,7 @@
   ]
   }
   ```
-- ### 10.2.4.  参考资料
+### 10.2.4.  参考资料
   
   openvsx官方github地址：[https://github.com/eclipse/openvsx](https://github.com/eclipse/openvsx)
 -

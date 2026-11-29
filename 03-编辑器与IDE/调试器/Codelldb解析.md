@@ -3,10 +3,10 @@
   Codelldb基于LLDB实现，提供了跨平台的调试支持（Windows、Linux、macOS）。 
   
   github仓库：[https://github.com/vadimcn/codelldb.git](https://github.com/vadimcn/codelldb.git)
-- # 1.  编译
+# 1.  编译
 - 本文首先介绍的是如何在windows操作系统下进行codelldb的构建
-- ## 1.1.  Windows
-- ### 1.1.1.  准备windows SDK
+## 1.1.  Windows
+### 1.1.1.  准备windows SDK
 - 直接去微软的官网，下载对应installer/build tools。选择C++应用构建即可。本质上来说，实际就是将windows上的C++工具链和windows SDK下载下来。
 - 如果需要脱机安装，那么建议下载build tools即可。
 - 首先是在 [https://visualstudio.microsoft.com/zh-hans/visual-cpp-build-tools/](https://visualstudio.microsoft.com/zh-hans/visual-cpp-build-tools/) 官网上下载生成工具的installer。
@@ -25,13 +25,13 @@
   vs_buildtools.exe --noWeb
   ```
 - 然后会弹出一个安装框，选择对应的路径即可。然后执行安装
-- ### 1.1.2.  Rust环境
+### 1.1.2.  Rust环境
 - 编译还需要Rust环境
 - 具体的下载方式可以查看[https://rust-lang.org/tools/install/](https://rust-lang.org/tools/install/)
-- ### 1.1.3.  Python环境
+### 1.1.3.  Python环境
 - 编译还需要Python环境
 - 具体的下载方式可以查看[https://www.python.org/downloads/](https://www.python.org/downloads/)
-- ### 1.1.4.  构建流程
+### 1.1.4.  构建流程
 - 需要打开 x64 Native Tools Command Prompt for VS 2022 ，以确保具体的msvc中的相关环境变量可以加载进去。
 - 然后进入到具体的根目录下。与此同时，需要将对应的LLDB_PACKAGE压缩包下载好，放到一个对应的位置
 - 在根目录中执行 mkdir build & cd build
@@ -39,14 +39,14 @@
 	- LLDB_PACKAGE就是具体的lldb package.zip的位置
 - 最后输入命令 cmake --build build --target adapter
 - 最终产物在build中可以找到
-- # 2.  解析
-- ## 2.1.  架构
+# 2.  解析
+## 2.1.  架构
   
   ![](../../assets/Codelldb解析/001_1757806023785-3ed72f18-00ac-4994-9595-8a5d7ef258a5.svg)
   
   `adapter/codelldb` 是 CodeLLDB 调试器适配器的核心组件，它实现了 Debug Adapter Protocol (DAP)，作为 VS Code 和 LLDB 调试器之间的桥梁。
-- ### 2.1.1.  主要模块结构
-- #### 2.1.1.1.  入口点和初始化
+### 2.1.1.  主要模块结构
+#### 2.1.1.1.  入口点和初始化
 - bin/main.rs: 程序入口点，负责：
 	- 解析命令行参数
 	- 加载 liblldb 动态库
@@ -57,7 +57,7 @@
 	- debug_server() 函数：核心服务器逻辑
 	- 崩溃处理钩子
 	- 测试初始化代码
-- #### 2.1.1.2.  核心通信层
+#### 2.1.1.2.  核心通信层
 - dap_session.rs: DAP 会话管理
 	- DAPSession 结构体：管理与 DAP 客户端的通信
 	- 消息路由：请求、响应、事件的分发
@@ -67,13 +67,13 @@
 	- 帧分割和重组
 - stdio_stream.rs: 标准输入输出流处理
 	- 为 DAP 通信提供 stdio 传输层
-- #### 2.1.1.3.   调试会话管理
+#### 2.1.1.3.   调试会话管理
 - debug_session.rs: 调试会话核心逻辑
 	- DebugSession 结构体：调试会话的主要状态管理
 	- 请求处理：处理各种 DAP 请求（启动、断点、变量等）
 	- 事件处理：处理 LLDB 调试事件
 	- 异步响应机制
-- #### 2.1.1.4.  调试功能子模块 ( debug_session/ )
+#### 2.1.1.4.  调试功能子模块 ( debug_session/ )
 - launch.rs: 启动和附加调试目标
 	- 处理 launch 和 attach 请求
 	- 目标创建和配置
@@ -91,14 +91,14 @@
 	- 细粒度步进控制
 - disassemble.rs: 反汇编功能
 	- 指令级调试支持
-- #### 2.1.1.5.  表达式处理 ( expressions/ )
+#### 2.1.1.5.  表达式处理 ( expressions/ )
 - mod.rs: 表达式处理主模块
 	- 支持多种表达式类型：Native、Simple、Python
 	- 表达式预处理和格式化
 - preprocess.rs: 表达式预处理
 - hit_condition.rs: 命中条件解析
 - expression_format.rs: 表达式格式化
-- #### 2.1.1.6.  辅助功能模块
+#### 2.1.1.6.  辅助功能模块
 - python.rs: Python 集成
 	- Python 脚本执行
 	- 自定义可视化器支持
@@ -110,8 +110,8 @@
 	- DAP 对象引用管理
 - cancellation.rs: 取消机制
 	- 请求取消处理
-- ### 2.1.2.  关键方法解析
-- #### 2.1.2.1.  debug_server方法
+### 2.1.2.  关键方法解析
+#### 2.1.2.1.  debug_server方法
   
   ```
   pub fn debug_server(matches: &ArgMatches) -> Result<(), Error>
@@ -302,7 +302,7 @@
 - 创建调试会话 future
 - 异步启动 DAP 消息处理器
 - 等待调试会话完成
-- #### 2.1.2.2.   handle_request  方法解析
+#### 2.1.2.2.   handle_request  方法解析
   
   这是处理 DAP 请求的主入口方法，负责请求的预处理、取消处理和响应分发。
   
@@ -385,7 +385,7 @@
 	- 使用 AsyncResponse 包装 Future
 	- 通过 tokio::task::spawn_local 异步执行
 	- 完成后通过 self_ref 发送响应
-- #### 2.1.2.3.   handle_request_args  方法解析
+#### 2.1.2.3.   handle_request_args  方法解析
   
   这是一个巨大的模式匹配方法，负责将不同类型的 DAP 请求路由到相应的处理函数。
   
@@ -480,7 +480,7 @@
   RequestArguments::disassemble(args) => 
     self.handle_disassemble(args).map(|r| ResponseBody::disassemble(r)),
   ```
-- #### 2.1.2.4.   send_response  方法解析
+#### 2.1.2.4.   send_response  方法解析
   
   负责将处理结果转换为 DAP 响应并发送。
   
@@ -534,7 +534,7 @@
 - handle_request 检测到异步响应
 - 提取 Future 并异步执行
 - 完成后发送响应
-- ## 2.2.  启动流程
+## 2.2.  启动流程
   
   ![](../../assets/Codelldb解析/002_1757806099994-2aafbfcd-2b07-4842-97f3-b5193233dd25.svg)
 - 插件的启动流程如上述图。
@@ -612,7 +612,7 @@
 	   }
 	  }
 	  ```
-- ## 2.3.  线程模型
+## 2.3.  线程模型
   
   CodeLLDB Adapter的运行时线程模型采用了混合线程模型。结合了：
 - **Tokio 异步运行时**（主要业务逻辑）
@@ -653,8 +653,8 @@
                     │   (mpsc/broadcast)      │
                     └─────────────────────────┘
   ```
-- ### 2.3.1.  线程类型
-- #### 2.3.1.1.  主线程 (Main Thread)
+### 2.3.1.  线程类型
+#### 2.3.1.1.  主线程 (Main Thread)
   
   ```
   // lib.rs:80-84
@@ -670,7 +670,7 @@
 - 创建和管理 Tokio 运行时
 - 初始化 LLDB 调试器
 - 处理程序退出清理
-- #### 2.3.1.2.  Tokio 工作线程池 (2个工作线程)
+#### 2.3.1.2.  Tokio 工作线程池 (2个工作线程)
   
   ```
   rt.block_on(async { /* 主要异步逻辑 */ })
@@ -681,7 +681,7 @@
 - 处理网络连接 (TCP/stdio)
 - 管理定时器和异步任务
 - 提供异步运行时基础设施
-- #### 2.3.1.3.  LocalSet 单线程执行器
+#### 2.3.1.3.  LocalSet 单线程执行器
   
   ```
   // debug_session.rs:196-238
@@ -701,8 +701,8 @@
 - 处理 LLDB 事件
 - 处理 Python 事件
 - 确保调试会话状态的线程安全
-- ### 2.3.2.  专用线程（按工作分类的线程）
-- #### 2.3.2.1.  LLDB 事件监听线程
+### 2.3.2.  专用线程（按工作分类的线程）
+#### 2.3.2.1.  LLDB 事件监听线程
   
   ```
   // debug_event_listener.rs:40-63
@@ -720,7 +720,7 @@
 - 阻塞式等待 LLDB 事件
 - 通过 mpsc::channel 与异步世界通信
 - 支持事件过滤（cork/uncork 机制）
-- #### 2.3.2.2.  控制台输出处理线程
+#### 2.3.2.2.  控制台输出处理线程
   
   ```
   // debug_session.rs:245-270
@@ -738,7 +738,7 @@
 - 读取调试器控制台输出
 - 格式化并发送到 DAP 客户端
 - 异步处理，不阻塞主循环
-- #### 2.3.2.3.  请求取消过滤线程
+#### 2.3.2.3.  请求取消过滤线程
   
   ```
   // debug_session.rs:337
@@ -749,7 +749,7 @@
 - 处理请求取消逻辑
 - 管理取消令牌
 - 过滤和路由请求
-- #### 2.3.2.4.  DAP 消息分发线程
+#### 2.3.2.4.  DAP 消息分发线程
   
   ```
   // dap_session.rs:52-136
@@ -767,8 +767,8 @@
 - DAP 协议消息的编解码
 - 消息路由和分发
 - 错误处理和恢复
-- ### 2.3.3.  通信机制
-- #### 2.3.3.1.  异步通道 (Tokio Channels)
+### 2.3.3.  通信机制
+#### 2.3.3.1.  异步通道 (Tokio Channels)
   
   ```
   // 各种 mpsc 和 broadcast 通道
@@ -780,12 +780,12 @@
 - DAP 请求/响应传递
 - 事件广播
 - 取消信号传播
-- #### 2.3.3.2.  跨线程通信
+#### 2.3.3.2.  跨线程通信
 - **LLDB 事件**: 原生线程 → 异步通道 → 主事件循环
 - **控制台输出**: 异步任务 → DAP 事件 → 客户端
 - **Python 事件**: Python 解释器 → 异步通道 → 主事件循环
-- ### 2.3.4.  线程安全机制
-- #### 2.3.4.1.  共享状态管理
+### 2.3.4.  线程安全机制
+#### 2.3.4.1.  共享状态管理
   
   ```
   // debug_session.rs:192-193
@@ -797,7 +797,7 @@
 - 使用 Shared<T> 包装器管理共享状态
 - 引用计数和生命周期管理
 - 异步安全的状态访问
-- #### 2.3.4.2.  LLDB 线程安全
+#### 2.3.4.2.  LLDB 线程安全
   
   ```
   // debug_session.rs:121
@@ -816,31 +816,31 @@
 - LLDB 异步模式：允许多线程访问
 - 同步模式包装：某些操作需要独占访问
 - 自动模式切换
-- #### 2.3.4.3.  取消机制
+#### 2.3.4.3.  取消机制
   
   ```
   // 支持请求取消的完整流程
   cancellation::Receiver → Python 中断 → 请求终止
   ```
-- ### 2.3.5.  性能优化特性
-- #### 2.3.5.1.  事件过滤
+### 2.3.5.  性能优化特性
+#### 2.3.5.1.  事件过滤
   
   ```
   // debug_event_listener.rs:68-80
   pub fn cork(&self) { /* 暂停事件处理 */ }
   pub fn uncork(&self) { /* 恢复事件处理 */ }
   ```
-- #### 2.3.5.2.  异步批处理
+#### 2.3.5.2.  异步批处理
 - 使用 tokio::select! 实现高效的多路复用
 - 非阻塞的事件处理
 - 优先级处理（取消 > 事件 > 请求）
-- #### 2.3.5.3.  内存管理
+#### 2.3.5.3.  内存管理
 - 智能指针和引用计数
 - 自动清理和资源释放
 - 避免内存泄漏
-- ## 2.4.  Extension部分
-- ### 2.4.1.  调试会话启动流程
-- #### 2.4.1.1.  **第一阶段：Extension 激活与注册**
+## 2.4.  Extension部分
+### 2.4.1.  调试会话启动流程
+#### 2.4.1.1.  **第一阶段：Extension 激活与注册**
   
   ```
   // main.ts - Extension 类构造函数
@@ -861,7 +861,7 @@
     subscriptions.push(debug.registerDebugAdapterDescriptorFactory('lldb', this));
   }
   ```
-- #### 2.4.1.2.  **第二阶段：调试配置解析**
+#### 2.4.1.2.  **第二阶段：调试配置解析**
   
   当用户启动调试时，VS Code 会调用 resolveDebugConfiguration 方法：
   
@@ -910,7 +910,7 @@
     return launchConfig;
   }
   ```
-- #### 2.4.1.3.  **第三阶段：调试适配器描述符创建**
+#### 2.4.1.3.  **第三阶段：调试适配器描述符创建**
   
   VS Code 调用 createDebugAdapterDescriptor 来创建调试适配器：
   
@@ -948,7 +948,7 @@
     }
   }
   ```
-- ### 2.4.2.  反向连接机制 (ReverseAdapterConnector)
+### 2.4.2.  反向连接机制 (ReverseAdapterConnector)
   
   这是 CodeLLDB 的一个创新设计，适配器主动连接到 VS Code，而不是相反：
   
@@ -1032,7 +1032,7 @@
     }
   }
   ```
-- ### 2.4.3.  调试适配器进程启动
+### 2.4.3.  调试适配器进程启动
   
   ```
   async startDebugAdapter(
@@ -1085,7 +1085,7 @@
     return adapterProcess;
   }
   ```
-- ### 2.4.4.  Rust 适配器进程启动详情
+### 2.4.4.  Rust 适配器进程启动详情
   
   ```
   // novsc/adapter.ts
@@ -1135,7 +1135,7 @@
     }
   }
   ```
-- ### 2.4.5.  Cargo 集成机制
+### 2.4.5.  Cargo 集成机制
   
   对于 Rust 项目，CodeLLDB 提供了深度的 Cargo 集成：
   
@@ -1200,7 +1200,7 @@
     }
   }
   ```
-- ### 2.4.6.  配置变量扩展机制
+### 2.4.6.  配置变量扩展机制
   
   CodeLLDB 支持多种配置变量的扩展：
   
@@ -1226,17 +1226,17 @@
   // ${cargo:program} - Cargo 程序路径
   // ${dbgconfig:key} - 调试配置变量
   ```
-- ### 2.4.7.  调试会话生命周期管理
+### 2.4.7.  调试会话生命周期管理
   
   一旦调试会话建立，Extension 通过多个视图组件管理调试状态：
 - **ModulesView**: 显示加载的模块
 - **ExcludedCallersView**: 管理断点排除规则
 - **WebviewManager**: 处理自定义 WebView 面板
 - **AdapterSettingsManager**: 管理调试器设置
-- ### 2.4.8.  与 Rust 适配器的通信
+### 2.4.8.  与 Rust 适配器的通信
   
   从您提到的 debug_session.rs 文件中的 handle_configuration_done() 可以看出，Rust 适配器端会处理配置完成事件，这标志着调试会话正式开始。
-- ### 2.4.9.   完整启动流程总结
+### 2.4.9.   完整启动流程总结
 - **Extension 激活** → 注册各种提供器和命令
 - **用户启动调试** → VS Code 调用 resolveDebugConfiguration
 - **配置解析** → 处理 Cargo、变量扩展、设置合并
@@ -1620,9 +1620,9 @@
   // ${cargo:program} - Cargo 程序路径
   // ${dbgconfig:key} - 调试配置变量
   ```
-- # 3.  技术点
-- ## 3.1.  mpsc：channel
-- ### 3.1.1.  基本概念
+# 3.  技术点
+## 3.1.  mpsc：channel
+### 3.1.1.  基本概念
   
   mpsc 是 **Multiple Producer, Single Consumer** 的缩写，即**多生产者，单消费者**通道。
   
@@ -1632,8 +1632,8 @@
   // 创建一个容量为 100 的通道
   let (sender, receiver) = mpsc::channel::<MessageType>(100);
   ```
-- ### 3.1.2.  核心特性
-- #### 3.1.2.1.  多生产者 (Multiple Producer)
+### 3.1.2.  核心特性
+#### 3.1.2.1.  多生产者 (Multiple Producer)
   
   ```
   let (sender, mut receiver) = mpsc::channel::<String>(10);
@@ -1656,7 +1656,7 @@
     sender3.send("来自线程3的消息".to_string()).await.unwrap();
   });
   ```
-- #### 3.1.2.2.  单消费者 (Single Consumer)
+#### 3.1.2.2.  单消费者 (Single Consumer)
   
   ```
   // 只有一个接收端，不能克隆
@@ -1664,7 +1664,7 @@
     println!("收到消息: {}", message);
   }
   ```
-- ### 3.1.3.  在 CodeLLDB 中的具体应用
+### 3.1.3.  在 CodeLLDB 中的具体应用
   
   让我查看一些具体的使用例子：
   
@@ -1703,7 +1703,7 @@
     println!("收到消息: {}", message);
   }
   ```
-- #### 3.1.3.1.  LLDB 事件通信
+#### 3.1.3.1.  LLDB 事件通信
   
   ```
   // debug_event_listener.rs:37
@@ -1732,7 +1732,7 @@
     }
   }
   ```
-- #### 3.1.3.2.  Python 事件通信
+#### 3.1.3.2.  Python 事件通信
   
   ```
   // python.rs:184
@@ -1765,7 +1765,7 @@
     }
   }
   ```
-- #### 3.1.3.3.  DAP 消息输出通信
+#### 3.1.3.3.  DAP 消息输出通信
   
   ```
   // dap_session.rs:42
@@ -1803,8 +1803,8 @@
     }
   };
   ```
-- ### 3.1.4.  其他通道类型对比
-- #### 3.1.4.1.   broadcast::channel  (多生产者，多消费者)
+### 3.1.4.  其他通道类型对比
+#### 3.1.4.1.   broadcast::channel  (多生产者，多消费者)
   
   ```
   // dap_session.rs:40-41
@@ -1819,7 +1819,7 @@
     }
   }
   ```
-- #### 3.1.4.2.   oneshot::channel  (单次通信)
+#### 3.1.4.2.   oneshot::channel  (单次通信)
   
   ```
   // 用于请求-响应模式
@@ -1833,8 +1833,8 @@
     // 处理响应
   }
   ```
-- ## 3.2.  有界通道
-- ### 3.2.1.  有界通道的基本概念
+## 3.2.  有界通道
+### 3.2.1.  有界通道的基本概念
   
   **有界通道**是指具有固定容量限制的通信通道，当通道中的消息数量达到容量上限时，发送操作会被阻塞或失败。
   
@@ -1844,8 +1844,8 @@
   let (sender, receiver) = mpsc::channel(1000);  // 容量为 1000
   let (sender, receiver) = mpsc::channel(1);     // 容量为 1
   ```
-- ### 3.2.2.  容量单位详解
-- #### 3.2.2.1.  容量单位是什么？
+### 3.2.2.  容量单位详解
+#### 3.2.2.1.  容量单位是什么？
   
   **容量单位是消息的个数**，不是字节数或其他单位。
   
@@ -1861,7 +1861,7 @@
   // 第4个消息会阻塞，直到有消息被接收
   // sender.send("消息4".to_string()).await; // 会等待直到通道有空间
   ```
-- #### 3.2.2.2.  不同数据类型的容量含义
+#### 3.2.2.2.  不同数据类型的容量含义
   
   ```
   // 每个消息占用一个容量单位，无论消息大小
@@ -1873,7 +1873,7 @@
   sender2.send("很短的字符串".to_string()).await.unwrap();           // 占用 1 个单位
   sender2.send("非常非常长的字符串...".repeat(1000)).await.unwrap(); // 也只占用 1 个单位
   ```
-- ### 3.2.3.  CodeLLDB 中的容量配置
+### 3.2.3.  CodeLLDB 中的容量配置
   
   让我查看具体的容量配置：
   
@@ -1907,7 +1907,7 @@
   sender2.send("很短的字符串".to_string()).await.unwrap();           // 占用 1 个单位
   sender2.send("非常非常长的字符串...".repeat(1000)).await.unwrap(); // 也只占用 1 个单位
   ```
-- #### 3.2.3.1.  不同用途的容量配置
+#### 3.2.3.1.  不同用途的容量配置
   
   ```
   // 1. DAP 输出消息通道 - 容量 1000
@@ -1937,8 +1937,8 @@
   
   **用途**: 当没有 Python 支持时的占位符
   **容量小的原因**: 不会实际使用，最小容量即可
-- ### 3.2.4.  内存使用分析
-- #### 3.2.4.1.  通道的内存占用
+### 3.2.4.  内存使用分析
+#### 3.2.4.1.  通道的内存占用
   
   ```
   // 通道内存 = 容量 × 单个消息大小 + 通道开销
@@ -1950,7 +1950,7 @@
   let (sender, receiver) = mpsc::channel::<LargeMessage>(100);
   // 最大内存使用: 100 × 1MB = 100MB + 通道开销
   ```
-- #### 3.2.4.2.  CodeLLDB 中的内存考虑
+#### 3.2.4.2.  CodeLLDB 中的内存考虑
   
   ```
   // DAP 消息类型
@@ -1964,8 +1964,8 @@
   let (out_sender, mut out_receiver) = mpsc::channel(1000);
   // 在最坏情况下可能占用: 1000 × 平均消息大小
   ```
-- ### 3.2.5.  容量选择策略
-- #### 3.2.5.1.  容量选择考虑因素
+### 3.2.5.  容量选择策略
+#### 3.2.5.1.  容量选择考虑因素
   
   ```
   // 1. 低延迟场景 - 小容量
@@ -1982,14 +1982,16 @@
   let (sender, receiver) = mpsc::channel(100);
   // 平衡延迟、吞吐和内存使用
   ```
-- #### 3.2.5.2.  CodeLLDB 的容量选择逻辑
+#### 3.2.5.2.  CodeLLDB 的容量选择逻辑
   
-  | 通道用途 | 容量 | 选择原因 |
-  | DAP 输出 | 1000 | 高频输出，需要大缓冲 |
-  | Python 事件 | 100 | 中频事件，平衡性能和内存 |
-  | LLDB 事件 | 可配置 | 根据调试复杂度调整 |
-  | 请求过滤 | 100 | 中等请求量 |
-- ### 3.2.6.  无界通道对比
+| 通道用途 | 容量 | 选择原因 |
+| --- | --- | --- |
+| DAP 输出 | 1000 | 高频输出，需要大缓冲 |
+| Python 事件 | 100 | 中频事件，平衡性能和内存 |
+| LLDB 事件 | 可配置 | 根据调试复杂度调整 |
+| 请求过滤 | 100 | 中等请求量 |
+
+### 3.2.6.  无界通道对比
   
   ```
   // 无界通道 (如果存在)
@@ -2000,7 +2002,7 @@
   ```
   
   Tokio 的 mpsc 默认都是有界的，这是一个重要的设计决策，防止内存泄漏和系统崩溃。
-- ### 3.2.7.  总结
+### 3.2.7.  总结
 - **容量单位**: 消息个数，不是字节数
 - **背压控制**: 通过容量限制实现流量控制
 - **内存管理**: 容量 × 消息大小 = 最大内存使用
@@ -2143,8 +2145,8 @@
   // 优点: 永不阻塞
   // 缺点: 可能导致内存溢出
   ```
-- ## 3.3.  背压控制(Backpressure Control)
-- ### 3.3.1.  背压控制的概念
+## 3.3.  背压控制(Backpressure Control)
+### 3.3.1.  背压控制的概念
   
   **背压**是指当消费者处理速度跟不上生产者产生速度时，系统采取的流量控制机制。
   
@@ -2165,7 +2167,7 @@
     }
   }
   ```
-- ### 3.3.2.  有界通道的背压机制
+### 3.3.2.  有界通道的背压机制
   
   ```
   // 容量为 10 的通道
@@ -2191,7 +2193,7 @@
     }
   }
   ```
-- ### 3.3.3.  CodeLLDB 中的背压处理
+### 3.3.3.  CodeLLDB 中的背压处理
   
   ```
   // debug_event_listener.rs - LLDB 事件处理
