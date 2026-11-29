@@ -7,6 +7,7 @@ All notable changes to the DragonOrigin knowledge base are documented in this fi
 ### Added
 
 - **LLVM 编译器分析补全** — 并入独立的 `LLVM_Compiler_Analysis` 长文（原文 3151 行）：新增 SROA、SLPVectorizer、Inliner、LICM、LoopStrengthReduce、其他重要 Pass 六个小节，以及优化流水线结构、汇编编译与 MC 层、TableGen 与目标描述、DWARF 5 标准实现、源码级调试机制、代码组织与模块关系、专业术语表、参考资源详解；同时把原文重复的 `### 6.` 编号理顺为 6–11，并沿用前半部分不带分隔线的排版。原文结尾的「学习路径建议」按要求未收录
+- **LLDB 解析** — 新增 `03-编辑器与IDE/调试器/LLDB解析.md`：LLDB 架构与源码/插件目录结构，Debugger、Target、Process、Thread、StackFrame、Breakpoint、ValueObject 核心类层次，栈展开、断点管理、DWARF 解析、表达式求值、内存读取与 ThreadPlan 系统六类核心算法，以及插件注册机制、设计模式、术语表与关键源文件索引
 
 ### Changed
 
