@@ -3850,6 +3850,990 @@ LLVM 的 JIT 编译框架，支持：
 | **libc** | C 标准库 | 纯 C 实现、TableGen 配置 | `libc/src/{math,string,stdio}/` |
 | **OpenMP** | 并行运行时 | 线程管理、工作分配、同步 | `openmp/runtime/src/kmp_runtime.cpp` |
 
+## 代码正确性验证概述
+
+### 为什么需要验证不同优化等级
+
+编译器优化可能会引入以下问题：
+
+1. **功能错误**: 优化改变了程序的语义行为
+2. **调试信息丢失**: 优化导致调试信息不准确或缺失
+3. **未定义行为暴露**: 优化可能暴露源代码中的未定义行为
+4. **性能回归**: 某些优化可能导致性能下降
+
+### 验证的层次
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    验证层次金字塔                            │
+├─────────────────────────────────────────────────────────────┤
+│                                                             │
+│                    ┌─────────────┐                          │
+│                    │  单元测试   │  ← 验证单个函数/模块     │
+│                    └─────────────┘                          │
+│                  ┌─────────────────┐                        │
+│                  │   集成测试      │  ← 验证模块间交互      │
+│                  └─────────────────┘                        │
+│              ┌─────────────────────┐                        │
+│              │    系统测试         │  ← 验证完整程序        │
+│              └─────────────────────┘                        │
+│          ┌─────────────────────────┐                        │
+│          │   回归测试              │  ← 防止修复后再次出现  │
+│          └─────────────────────────┘                        │
+│      ┌─────────────────────────────┐                        │
+│      │    模糊测试                 │  ← 发现边界情况        │
+│      └─────────────────────────────┘                        │
+│                                                             │
+└─────────────────────────────────────────────────────────────┘
+```
+
+## 功能正确性验证
+
+### 1. 使用 opt 工具验证 IR 转换
+
+`opt` 是 LLVM 的优化器命令行工具，可以用于验证 IR 级别的转换。
+
+#### 基本用法
+
+```bash
+# 查看优化后的 IR（文本形式）
+opt -O2 -S input.ll -o output.ll
+
+# 查看优化后的 IR（二进制形式）
+opt -O2 input.ll -o output.bc
+
+# 运行特定的 Pass
+opt -passes=instcombine -S input.ll -o output.ll
+```
+
+#### 验证 Pass 的正确性
+
+```bash
+# 验证 Pass 后的 IR 是否良好形成
+opt -passes=instcombine -verify-each -S input.ll -o output.ll
+
+# 运行多个 Pass 并逐步验证
+opt -passes='function(instcombine,gvn)' -verify-each -S input.ll
+```
+
+#### 比较不同优化级别的输出
+
+```bash
+# 生成不同优化级别的 IR
+opt -O0 -S input.ll -o O0.ll
+opt -O1 -S input.ll -o O1.ll
+opt -O2 -S input.ll -o O2.ll
+opt -O3 -S input.ll -o O3.ll
+opt -Os -S input.ll -o Os.ll
+
+# 使用 diff 比较
+diff O0.ll O2.ll
+```
+
+### 2. 使用 llc 工具验证代码生成
+
+`llc` 是 LLVM 的静态编译器，将 LLVM IR 编译为汇编或机器码。
+
+#### 基本用法
+
+```bash
+# 生成汇编代码
+llc -O2 input.ll -o output.s
+
+# 生成目标文件
+llc -O2 -filetype=obj input.ll -o output.o
+
+# 指定目标架构
+llc -march=x86-64 -O2 input.ll -o output.s
+```
+
+#### 验证机器码
+
+```bash
+# 使用 -verify-machineinstrs 验证机器指令
+llc -verify-machineinstrs -O2 input.ll -o output.s
+
+# 打印机器指令信息
+llc -print-machineinstrs -O2 input.ll 2>&1 | head -100
+```
+
+### 3. 执行测试
+
+#### 使用 lli 执行 IR
+
+```bash
+# 直接执行 LLVM IR
+lli input.ll
+
+# 使用不同优化级别执行
+lli -O0 input.ll
+lli -O2 input.ll
+```
+
+#### 编译并执行
+
+```bash
+# 编译为可执行文件
+clang -O2 input.c -o output
+./output
+
+# 对比不同优化级别的输出
+clang -O0 input.c -o output_O0 && ./output_O0 > result_O0.txt
+clang -O2 input.c -o output_O2 && ./output_O2 > result_O2.txt
+diff result_O0.txt result_O2.txt
+```
+
+## 调试信息验证
+
+### 1. 使用 llvm-dwarfdump 验证 DWARF 信息
+
+`llvm-dwarfdump` 是查看和验证 DWARF 调试信息的主要工具。
+
+#### 基本用法
+
+```bash
+# 查看所有调试信息
+llvm-dwarfdump output.o
+
+# 只查看 .debug_info 节
+llvm-dwarfdump --debug-info output.o
+
+# 只查看行号信息
+llvm-dwarfdump --debug-line output.o
+
+# 查看特定函数
+llvm-dwarfdump --name=main output.o
+```
+
+#### 验证调试信息完整性
+
+```bash
+# 验证 DWARF 格式正确性
+llvm-dwarfdump --verify output.o
+
+# 检查行号表
+llvm-dwarfdump --debug-line -v output.o
+
+# 检查地址范围
+llvm-dwarfdump --debug-ranges output.o
+```
+
+#### 比较不同优化级别的调试信息
+
+```bash
+# 生成不同优化级别的目标文件
+clang -g -O0 input.c -c -o O0.o
+clang -g -O2 input.c -c -o O2.o
+
+# 比较调试信息
+llvm-dwarfdump O0.o > O0.dwarf
+llvm-dwarfdump O2.o > O2.dwarf
+diff O0.dwarf O2.dwarf
+```
+
+### 2. 使用 debugify 工具
+
+`debugify` 是 LLVM 的调试信息验证工具，用于检测优化 Pass 是否丢失调试信息。
+
+#### 基本用法
+
+```bash
+# 运行 debugify 附加调试信息
+opt -passes=debugify -S input.ll -o debugified.ll
+
+# 运行优化并验证调试信息
+opt -passes='debugify,instcombine,verify-each' -S input.ll
+
+# 使用 debugify-each 逐个 Pass 验证
+opt -passes=debugify-each -S input.ll
+```
+
+#### debugify 的工作原理
+
+```llvm
+; debugify 会为每个指令添加调试位置
+; 优化前
+%a = add i32 %x, 1
+
+; debugify 后
+%a = add i32 %x, 1, !dbg !10  ; 添加调试位置
+
+; 如果优化后调试位置丢失，验证会失败
+```
+
+### 3. 使用 Source-Level Debugging 测试
+
+LLVM 提供了专门的测试框架来验证源码级调试。
+
+#### 测试文件结构
+
+```llvm
+; 测试文件示例：test/DebugInfo/example.ll
+; RUN: llc -O2 %s -filetype=obj -o %t.o
+; RUN: llvm-dwarfdump %t.o | FileCheck %s
+
+; CHECK: DW_TAG_structure_type
+; CHECK: DW_AT_name
+; CHECK: "MyStruct"
+
+%struct.MyStruct = type { i32, i32 }
+
+define i32 @test() {
+  ; 测试代码
+  ret i32 0
+}
+```
+
+## 自动化测试框架
+
+### 1. LLVM 测试基础设施 (lit)
+
+LLVM 使用 `lit`（LLVM Integrated Tester）作为测试框架。
+
+#### 运行测试
+
+```bash
+# 运行所有 LLVM 测试
+llvm-lit llvm/test
+
+# 运行特定目录的测试
+llvm-lit llvm/test/DebugInfo
+
+# 运行特定测试
+llvm-lit llvm/test/DebugInfo/example.ll
+```
+
+#### 测试文件格式
+
+```llvm
+; 测试指令使用 RUN: 前缀
+; RUN: opt -O2 %s -S | FileCheck %s
+
+; 检查点使用 CHECK: 前缀
+; CHECK: define i32 @main
+
+define i32 @main() {
+  ret i32 0
+}
+```
+
+### 2. FileCheck 工具
+
+`FileCheck` 是 LLVM 的文本模式匹配工具，用于验证输出。
+
+#### 基本用法
+
+```bash
+# 使用 FileCheck 验证输出
+opt -O2 input.ll -S | FileCheck input.ll
+
+; 在测试文件中
+; RUN: opt -O2 %s -S | FileCheck %s
+; CHECK: define
+; CHECK: ret
+```
+
+#### 高级匹配
+
+```llvm
+; 使用正则表达式
+; CHECK: define {{.*}} @{{[a-zA-Z_]+}}
+
+; 使用变量捕获
+; CHECK: define {{.*}} @[[FUNCNAME:[a-zA-Z_]+]]
+; CHECK: call {{.*}} @[[FUNCNAME]]
+
+; 使用计数器
+; CHECK-COUNT-3: add  ; 匹配恰好 3 次
+; CHECK-NOT: div      ; 确保不出现
+; CHECK-DAG: a        ; 无序匹配
+; CHECK-DAG: b
+```
+
+### 3. 测试目录结构
+
+```
+llvm/test/
+├── DebugInfo/          # 调试信息测试
+├── CodeGen/            # 代码生成测试（按架构）
+├── Transforms/         # 优化 Pass 测试
+├── Verifier/           # IR 验证器测试
+├── MachineVerifier/    # 机器指令验证器测试
+└── ...
+
+llvm/unittests/         # Google Test 单元测试
+cross-project-tests/    # 跨项目测试
+```
+
+### 4. 测试检查自动生成
+
+| 脚本 | 用途 |
+|------|------|
+| `utils/update_test_checks.py` | opt 测试检查生成 |
+| `utils/update_llc_test_checks.py` | llc 汇编输出检查生成 |
+| `utils/update_mir_test_checks.py` | MIR 格式检查生成 |
+| `utils/update_cc_test_checks.py` | C/C++ 源码测试检查生成 |
+
+## 常用验证工具详解
+
+### 1. opt - LLVM 优化器
+
+**文档**: `llvm/docs/CommandGuide/opt.md`
+
+`opt` 是 LLVM 的优化器命令行工具，用于运行优化 Pass 和分析。
+
+#### 关键选项
+
+```bash
+# 运行特定优化 passes
+opt -passes="sroa,instcombine" -S input.ll -o output.ll
+
+# 在每个 pass 后添加验证 pass
+opt -verify-each -passes=instcombine -S input.ll
+
+# 去除调试信息
+opt -strip-debug -passes=instcombine -S input.ll
+
+# 打印 pass 执行时间
+opt -time-passes -passes=O3 -o /dev/null input.ll
+
+# 打印统计信息
+opt -stats -passes=instcombine -o /dev/null input.ll
+
+# 不同优化级别
+opt -O0 -S input.ll -o O0.ll
+opt -O1 -S input.ll -o O1.ll
+opt -O2 -S input.ll -o O2.ll
+opt -O3 -S input.ll -o O3.ll
+opt -Os -S input.ll -o Os.ll
+opt -Oz -S input.ll -o Oz.ll
+```
+
+### 2. llc - LLVM 静态编译器
+
+**文档**: `llvm/docs/CommandGuide/llc.md`
+
+`llc` 将 LLVM IR 编译为特定目标的汇编或机器码。
+
+#### 关键选项
+
+```bash
+# 不同优化级别
+llc -O0 input.ll -o output.s
+llc -O2 input.ll -o output.s
+
+# 指定目标架构
+llc -march=x86-64 input.ll
+llc -march=aarch64 input.ll
+
+# 验证机器指令（重要！）
+llc -verify-machineinstrs input.ll
+
+# 生成不同输出类型
+llc -filetype=asm input.ll   # 文本汇编
+llc -filetype=obj input.ll   # 目标文件
+llc -filetype=null input.ll  # 不输出（性能测试）
+
+# 打印机器指令
+llc -print-machineinstrs input.ll
+```
+
+### 3. llvm-dwarfdump - DWARF 调试信息验证
+
+**文档**: `llvm/docs/CommandGuide/llvm-dwarfdump.md`
+
+`llvm-dwarfdump` 是查看和验证 DWARF 调试信息的主要工具。
+
+#### 关键选项
+
+```bash
+# 验证 DWARF 结构完整性
+llvm-dwarfdump --verify executable.o
+
+# 详细验证输出
+llvm-dwarfdump --verify --error-display=full executable.o
+
+# 输出 JSON 格式验证结果
+llvm-dwarfdump --verify-json=errors.json executable.o
+
+# 转储所有 DWARF 段
+llvm-dwarfdump --all executable.o
+
+# 收集调试信息质量统计
+llvm-dwarfdump --statistics executable.o
+
+# 查看变量覆盖率
+llvm-dwarfdump --show-variable-coverage executable.o
+
+# 比较两个文件的 DWARF 输出
+llvm-dwarfdump --diff file1.o file2.o
+
+# 按名称查找调试信息
+llvm-dwarfdump --name=function_name executable.o
+
+# 地址查找
+llvm-dwarfdump --lookup=0x1234 executable.o
+```
+
+### 4. FileCheck - 模式匹配验证器
+
+**文档**: `llvm/docs/CommandGuide/FileCheck.md`
+
+`FileCheck` 是 LLVM 的文本模式匹配工具，用于验证输出。
+
+#### CHECK 指令类型
+
+| 指令 | 说明 |
+|------|------|
+| `CHECK:` | 顺序匹配 |
+| `CHECK-NEXT:` | 紧接上一行匹配 |
+| `CHECK-NOT:` | 负向匹配 |
+| `CHECK-DAG:` | 无序匹配 |
+| `CHECK-LABEL:` | 标签分隔 |
+| `CHECK-SAME:` | 同一行匹配 |
+| `CHECK-EMPTY:` | 匹配空行 |
+| `CHECK-COUNT-N:` | 匹配恰好 N 次 |
+
+#### 高级用法
+
+```bash
+# 使用多个 check 前缀测试不同配置
+llc -mtriple=i686 input.ll | FileCheck test.ll -check-prefix=X32
+llc -mtriple=x86_64 input.ll | FileCheck test.ll -check-prefix=X64
+
+# 隐式负向检查
+FileCheck --implicit-check-not="warning:" test.ll
+
+# 严格空白匹配
+FileCheck --strict-whitespace test.ll
+```
+
+### 5. lit - LLVM 集成测试工具
+
+**文档**: `llvm/docs/CommandGuide/lit.md`
+
+`lit` 是 LLVM 的测试运行器。
+
+```bash
+# 运行所有 LLVM 测试
+make check-llvm
+
+# 运行单元测试
+make check-llvm-unit
+
+# 运行所有测试（包括 Clang）
+make check-all
+
+# 并行运行测试
+llvm-lit -j8 path/to/tests
+
+# 详细输出
+llvm-lit -v path/to/test.ll
+```
+
+### 6. 其他工具
+
+| 工具 | 用途 | 命令示例 |
+|------|------|----------|
+| `llvm-diff` | 比较两个 IR 文件 | `llvm-diff file1.ll file2.ll` |
+| `llvm-stress` | 随机 IR 生成 | `llvm-stress -seed=12345` |
+| `bugpoint` | 错误精简 | `bugpoint test.bc -find-bugs` |
+| `llvm-reduce` | 测试用例精简 | `llvm-reduce --test=script.sh test.ll` |
+| `lli` | IR 执行 | `lli input.ll` |
+
+### 验证命令示例
+
+```bash
+# 完整的验证流程
+# 1. 编译源码
+clang -g -O2 -emit-llvm input.c -S -o input.ll
+
+# 2. 验证 IR 良好形成
+opt -verify input.ll -o /dev/null
+
+# 3. 运行优化并验证
+opt -O2 -verify-each input.ll -o optimized.bc
+
+# 4. 生成目标文件
+llc -verify-machineinstrs optimized.bc -o output.o
+
+# 5. 验证调试信息
+llvm-dwarfdump --verify output.o
+
+# 6. 反汇编查看
+objdump -d output.o | less
+```
+
+## 验证最佳实践
+
+### 1. 建立测试基线
+
+在开始开发前，建立不同优化级别的测试基线：
+
+```bash
+# 创建基线脚本
+#!/bin/bash
+# baseline.sh
+
+OPT_LEVELS=("O0" "O1" "O2" "O3" "Os" "Oz")
+
+for level in "${OPT_LEVELS[@]}"; do
+    clang -g -$level input.c -o "output_$level"
+    ./output_$level > "result_$level.txt"
+    llvm-dwarfdump "output_$level" > "debug_$level.txt"
+done
+
+echo "基线建立完成"
+```
+
+### 2. 持续集成测试
+
+在 CI/CD 流程中加入验证步骤：
+
+```yaml
+# .github/workflows/verify.yml
+name: Verify Optimization Correctness
+
+on: [push, pull_request]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+
+      - name: Build LLVM
+        run: |
+          mkdir build && cd build
+          cmake ../llvm -DLLVM_ENABLE_PROJECTS="clang"
+          make -j$(nproc)
+
+      - name: Run Tests
+        run: |
+          cd build
+          make check-all
+
+      - name: Verify Debug Info
+        run: |
+          # 验证调试信息
+          ./bin/llvm-dwarfdump --verify test.o
+```
+
+### 3. 使用 Sanitizer 检测问题
+
+```bash
+# 使用 AddressSanitizer 检测内存错误
+clang -fsanitize=address -g -O2 input.c -o output
+./output
+
+# 使用 UndefinedBehaviorSanitizer
+clang -fsanitize=undefined -g -O2 input.c -o output
+./output
+
+# 使用 ThreadSanitizer 检测数据竞争
+clang -fsanitize=thread -g -O2 input.c -o output
+./output
+```
+
+### 4. 模糊测试
+
+使用模糊测试发现边界情况：
+
+```bash
+# 使用 llvm-stress 生成随机 IR
+llvm-stress -seed=12345 | opt -O2 -verify -o /dev/null
+
+# 使用 libFuzzer 进行测试
+clang -fsanitize=fuzzer input.c -o fuzzer
+./fuzzer
+```
+
+### 5. 比较测试
+
+比较不同优化级别的输出，确保一致性：
+
+```bash
+#!/bin/bash
+# compare_test.sh
+
+# 编译
+clang -O0 input.c -o ref
+clang -O2 input.c -o test
+
+# 运行并比较
+./ref > ref.txt
+./test > test.txt
+
+if diff ref.txt test.txt > /dev/null; then
+    echo "通过：O0 和 O2 输出一致"
+else
+    echo "失败：输出不一致"
+    diff ref.txt test.txt
+fi
+```
+
+## 验证常见问题与解决方案
+
+### 1. 调试信息丢失
+
+**问题**: 优化后无法设置断点或查看变量
+
+**诊断**:
+```bash
+# 检查调试信息是否存在
+llvm-dwarfdump output.o | grep -A5 "DW_TAG_variable"
+
+# 使用 debugify 检测丢失
+opt -passes='debugify,instcombine' -S input.ll 2>&1 | grep "warning"
+```
+
+**解决方案**:
+- 使用 `-g` 编译确保生成调试信息
+- 使用 `-O0` 或 `-Og` 进行调试
+- 检查优化 Pass 是否正确保留调试位置
+
+### 2. 优化导致未定义行为
+
+**问题**: 代码在 -O0 下正常，在 -O2 下崩溃
+
+**诊断**:
+```bash
+# 使用 UBSan 检测
+clang -fsanitize=undefined -O2 input.c -o output
+./output
+```
+
+**常见原因**:
+- 有符号整数溢出
+- 空指针解引用
+- 数组越界
+- 类型转换错误
+
+**解决方案**:
+- 修复源代码中的未定义行为
+- 使用 Sanitizer 定位问题
+- 使用 `-fno-strict-aliasing` 等选项临时规避
+
+### 3. 浮点数精度问题
+
+**问题**: 不同优化级别下浮点数计算结果不同
+
+**原因**:
+- 编译器可能重排浮点运算
+- 使用不同的指令（如 FMA）
+- 寄存器精度差异
+
+**解决方案**:
+```c
+// 使用 volatile 防止优化
+volatile double result = compute();
+```
+
+```bash
+# 使用严格的浮点模型
+clang -ffp-contract=off -O2 input.c -o output
+```
+
+### 4. 多线程竞争条件
+
+**问题**: 优化后多线程程序行为异常
+
+**诊断**:
+```bash
+# 使用 ThreadSanitizer
+clang -fsanitize=thread -O2 input.c -o output
+./output
+```
+
+**解决方案**:
+- 确保使用正确的同步原语
+- 使用 `-fsanitize=thread` 检测竞争
+- 检查内存模型假设
+
+### 5. 内联导致调试困难
+
+**问题**: 函数被内联后无法单独调试
+
+**解决方案**:
+```c
+// 使用 noinline 属性
+__attribute__((noinline)) void debug_function() {
+    // ...
+}
+```
+
+```bash
+# 或使用编译选项
+clang -fno-inline -O2 input.c -o output
+```
+
+## 公开测试集
+
+LLVM 项目提供了多种公开测试集用于验证编译器的正确性和性能。以下是可用的主要测试集：
+
+### 1. LLVM Test Suite（LLVM 测试套件）
+
+**仓库**: https://github.com/llvm/llvm-test-suite
+
+**描述**: LLVM 官方的完整程序测试套件，包含基准测试和正确性测试。
+
+**获取方式**:
+```bash
+git clone https://github.com/llvm/llvm-test-suite.git
+```
+
+**目录结构**:
+
+| 目录 | 说明 |
+|------|------|
+| `SingleSource/` | 单文件测试程序 |
+| `MultiSource/` | 多文件完整程序 |
+| `MicroBenchmarks/` | 微基准测试（使用 google-benchmark） |
+| `External/` | 外部测试套件（如 SPEC CPU） |
+| `Bitcode/` | LLVM bitcode 测试 |
+| `CTMark/` | 编译性能代表性样本 |
+
+**运行方式**:
+```bash
+# 配置
+mkdir test-suite-build && cd test-suite-build
+cmake -DCMAKE_C_COMPILER=<path-to-clang> \
+      -C../llvm-test-suite/cmake/caches/O3.cmake \
+      ../llvm-test-suite
+
+# 构建
+make
+
+# 运行测试
+llvm-lit -v -j1 -o results.json .
+
+# 比较结果
+llvm-test-suite/utils/compare.py results_a.json results_b.json
+```
+
+**MultiSource 基准测试列表**:
+
+| 名称 | 语言 | 应用领域 |
+|------|------|----------|
+| 7zip | C/C++ | 压缩/解压 |
+| Bullet | C++ | 物理引擎 |
+| mafft | C | 生物信息学 |
+| MiBench | C | 嵌入式基准 |
+| NPB-serial | C | 并行计算 |
+| Rodinia | C | 科学计算 |
+| SciMark2-C | C | 科学计算 |
+| tramp3d-v4 | C++ | 数值分析 |
+| TSVC | C | 向量化测试 |
+
+### 2. SPEC CPU 基准测试套件
+
+**网站**: https://www.spec.org/cpu/
+
+**描述**: 工业标准的 CPU 基准测试套件，需要购买许可证。
+
+**包含内容**:
+- SPEC CPU 2017（最新版本）
+- SPEC CPU 2006（旧版本）
+- SPEC CPU 2000（更早版本）
+
+**集成方式**:
+```bash
+# SPEC CPU 测试位于 test-suite/External/
+# 需要单独获取 SPEC CPU 并配置路径
+cmake -DSPEC2017_ROOT=/path/to/spec2017 ../llvm-test-suite
+```
+
+### 3. LLVM 回归测试（llvm/test）
+
+**位置**: `llvm/test/`（LLVM 源码树内）
+
+**描述**: LLVM 内置的回归测试，包含数十万个测试用例。
+
+**主要测试类别**:
+
+| 目录 | 说明 | 测试数量 |
+|------|------|----------|
+| `DebugInfo/` | 调试信息测试 | 168+ 文件 |
+| `CodeGen/` | 代码生成测试（按架构） | 34 个架构目录 |
+| `Transforms/` | 优化 Pass 测试 | 大量 |
+| `Verifier/` | IR 验证器测试 | 大量 |
+| `Analysis/` | 分析 Pass 测试 | 大量 |
+| `MC/` | MC 层测试 | 大量 |
+
+**运行方式**:
+```bash
+# 运行所有 LLVM 测试
+make check-llvm
+
+# 或使用 llvm-lit
+llvm-lit llvm/test
+
+# 运行特定目录
+llvm-lit llvm/test/DebugInfo
+llvm-lit llvm/test/CodeGen/X86
+```
+
+### 4. 跨项目调试信息测试（cross-project-tests）
+
+**位置**: `cross-project-tests/debuginfo-tests/`
+
+**描述**: 跨项目（Clang、LLVM、LLDB）的调试信息测试。
+
+**测试类型**:
+
+| 目录 | 说明 |
+|------|------|
+| `llgdb-tests/` | GDB 调试器输出测试 |
+| `dexter-tests/` | Dexter 调试器测试框架 |
+| `clang_llvm_roundtrip/` | Clang/LLVM 往返测试 |
+| `win_cdb-tests/` | Windows CDB 调试器测试 |
+
+**Dexter 测试示例**:
+```c
+void __attribute__((noinline, optnone)) bar(int *test) {}
+int main() {
+  int test;
+  test = 23;
+  bar(&test); // DexLabel('before_bar')
+  return test; // DexLabel('after_bar')
+}
+
+// DexExpectWatchValue('test', '23', on_line='before_bar')
+// DexExpectWatchValue('test', '23', on_line='after_bar')
+```
+
+### 5. 单元测试（llvm/unittests）
+
+**位置**: `llvm/unittests/`
+
+**描述**: 基于 Google Test 框架的单元测试。
+
+**主要测试模块**:
+
+| 目录 | 说明 |
+|------|------|
+| `ADT/` | 抽象数据类型测试 |
+| `Analysis/` | 分析 Pass 测试 |
+| `CodeGen/` | 代码生成测试 |
+| `DebugInfo/` | 调试信息测试（DWARF、PDB、CodeView） |
+| `IR/` | IR 测试 |
+| `Support/` | 支持库测试 |
+| `Transforms/` | 转换 Pass 测试 |
+
+**运行方式**:
+```bash
+# 运行所有单元测试
+make check-llvm-unit
+
+# 或使用 ctest
+cd build && ctest -R unittests
+```
+
+### 6. NIST 测试套件
+
+**描述**: NIST（美国国家标准与技术研究院）提供的 C 语言验证测试。
+
+**获取方式**: 通过 LLVM test-suite 的 External 目录或独立获取。
+
+### 7. OpenMP 测试套件
+
+**描述**: 用于测试 OpenMP 并行支持的测试。
+
+**位置**: `llvm/test/CodeGen/X86/OpenMP/` 等目录
+
+### 8. 其他子项目的测试
+
+| 子项目 | 测试位置 | 说明 |
+|--------|----------|------|
+| **clang** | `clang/test/`, `clang/unittests/` | AST/C/C++/DebugInfo/Driver/Format/Headers/Modules/Parser 等 |
+| **lld** | `lld/test/` | ELF/COFF/MachO/wasm/MinGW 链接器测试 |
+| **lldb** | `lldb/test/` | API 测试、Shell 测试、单元测试 |
+| **mlir** | `mlir/test/`, `mlir/unittests/` | MLIR 框架测试 |
+| **flang** | `flang/test/` | Fortran 前端/编译器测试 |
+| **compiler-rt** | `compiler-rt/test/` | 运行时库测试（asan/msan/tsan/ubsan/cfi/hwasan/fuzzer 等） |
+| **libc** | `libc/test/` | C 标准库实现测试 |
+| **libcxx** | `libcxx/test/` | C++ 标准库测试 |
+| **polly** | `polly/test/` | 多面体优化测试 |
+| **bolt** | `bolt/test/` | BOLT 二进制优化测试 |
+
+### 9. OpenCL / CUDA / HIP / GPU 相关测试
+
+| 位置 | 说明 |
+|------|------|
+| `clang/test/CodeGenOpenCL/` | OpenCL 代码生成测试 |
+| `clang/test/CodeGenCUDA/` | CUDA 代码生成测试 |
+| `clang/test/CodeGenHIP/` | HIP 代码生成测试 |
+| `clang/test/CodeGenDirectX/` | DirectX 代码生成测试 |
+| `clang/test/CodeGenHLSL/` | HLSL 代码生成测试 |
+| `clang/test/CodeGenSYCL/` | SYCL 代码生成测试 |
+| `clang/test/CodeGenSPIRV/` | SPIR-V 代码生成测试 |
+| `llvm/test/CodeGen/AMDGPU/` | AMD GPU 后端测试 |
+| `llvm/test/CodeGen/NVPTX/` | NVIDIA PTX 后端测试 |
+
+### 10. 其他外部测试集
+
+| 测试集 | 说明 | 获取方式 |
+|--------|------|----------|
+| **PolyBench** | 多面体优化基准 | https://sourceforge.net/projects/polybench/ |
+| **RODINIA** | 科学计算基准（部分已集成） | https://rodinia.github.io/ |
+| **Parboil** | GPU/CPU 基准 | http://impact.crhc.illinois.edu/parboil/ |
+| **MachSuite** | 硬件/软件协同基准 | https://breagen.github.io/MachSuite/ |
+| **NAS Parallel Benchmarks (NPB)** | 并行计算基准 | https://www.nas.nasa.gov/publications/npb.html |
+| **PARSEC** | 并行工程/科学计算基准 | http://parsec.cs.princeton.edu/ |
+| **Graph500** | 图计算基准 | https://github.com/graph500/graph500 |
+| **Kokkos** | 性能可移植编程模型基准 | https://github.com/kokkos/kokkos |
+| **RAJA Performance Suite** | LLNL 性能基准 | https://github.com/LLNL/RAJAPerf |
+| **CORAL-2 Benchmarks** | DOE 超算基准 | https://asc.llnl.gov/coral-2-benchmarks/ |
+| **OpenCV** | 计算机视觉库 | https://opencv.org/ |
+| **SLAMBench** | SLAM 基准 | https://github.com/pamela-project/slambench |
+| **Phoronix Test Suite** | 综合测试框架 | https://www.phoronix-test-suite.com/ |
+| **SPEC OMP2012** | OpenMP 基准测试 | https://www.spec.org/omp2012/ |
+
+### 11. 性能跟踪工具
+
+| 工具 | 说明 |
+|------|------|
+| **LNT (LLVM Nightly Test)** | LLVM 性能跟踪系统 |
+| **llvm.org/docs/lnt** | LNT 文档 |
+| **http://lnt.llvm.org** | LNT 结果展示 |
+
+### 测试集选择建议
+
+| 使用场景 | 推荐测试集 |
+|----------|-----------|
+| 快速回归验证 | `llvm/test/` + `llvm/unittests/`（内置，`make check-all`） |
+| 性能基准测试 | `llvm-test-suite` 的 MultiSource/ 基准 |
+| 目标架构代码生成 | `llvm/test/CodeGen/<arch>/` |
+| 调试信息验证 | `cross-project-tests/debuginfo-tests/` |
+| OpenMP 功能测试 | `clang/test/OpenMP/` + `openmp/runtime/test/` |
+| GPU/OpenCL 测试 | `clang/test/CodeGenOpenCL/` + `clang/test/CodeGenCUDA/` |
+| 运行时/插桩测试 | `compiler-rt/test/`（asan/tsan/msan/ubsan 等） |
+| 工业标准测试 | SPEC CPU 2017（需购买许可证） |
+| 科学计算测试 | Rodinia / NPB / SciMark2（已集成于 test-suite） |
+| Fortran 测试 | llvm-test-suite/Fortran/ + SPEC CPU 2017 Fortran |
+| 持续性能跟踪 | LNT (https://llvm.org/docs/lnt) + http://lnt.llvm.org |
+| 链接器测试 | `lld/test/` |
+| C++ 标准库测试 | `libcxx/test/` |
+| 多面体优化测试 | `polly/test/` + PolyBench |
+
+## 完整验证工作流
+
+```
+源代码 (.c/.cpp)
+      ↓ clang -g -O2
+LLVM IR (.ll/.bc)
+      ↓ opt -verify-each    ← 每个 pass 后验证 IR
+优化后的 IR
+      ↓ llc -verify-machineinstrs  ← 验证机器指令
+汇编代码 (.s)
+      ↓ as
+目标文件 (.o)
+      ↓ llvm-dwarfdump --verify   ← 验证 DWARF 调试信息
+可执行文件
+      ↓ test-suite / ninja check  ← 运行完整测试套件
+验证正确性
+```
+
 ## 专业术语表
 
 ### 编译流程相关术语
@@ -3971,6 +4955,19 @@ LLVM 的 JIT 编译框架，支持：
 | **多面体优化** | Polyhedral Optimization | 用整数集合与仿射变换刻画循环迭代空间，进而做分块、交换与并行化的优化方法，对应 Polly。 |
 | **二进制优化** | Binary Optimization | 不重新编译、直接对已生成的二进制做布局与重写优化，对应 BOLT。 |
 | **方言** | Dialect | MLIR 中一组操作、类型与属性的集合，用来承载某个抽象层次的语义。 |
+
+### 测试与验证术语
+
+| 术语 | 英文 | 释义 |
+|------|------|------|
+| **lit** | lit (LLVM Integrated Tester) | LLVM 的测试运行器，解析测试文件里的 `RUN:` 行并调度执行。 |
+| **FileCheck** | FileCheck | 基于 `CHECK` 系列指令的文本模式匹配工具，用来断言工具输出。 |
+| **debugify** | debugify | 为 IR 人工附加调试信息、优化后再校验是否丢失的测试工具。 |
+| **LNT** | LNT (LLVM Nightly Test) | LLVM 的性能跟踪与测试结果对比系统。 |
+| **test-suite** | test-suite | 由真实程序组成的编译正确性与性能测试套件。 |
+| **bugpoint** | bugpoint | 自动缩减触发崩溃或错误的测试用例。 |
+| **llvm-reduce** | llvm-reduce | 按自定义脚本判定并缩减 IR 测试用例。 |
+| **差分测试** | Differential Testing | 比较不同优化级别或不同编译器的输出，以发现语义偏差的验证方法。 |
 
 ## 参考资源详解
 
@@ -4210,3 +5207,27 @@ LLVM 各子项目的官方文档入口：
 | libc++ | [libcxx.llvm.org](https://libcxx.llvm.org/) | C++ 标准库 |
 | libc | [libc.llvm.org](https://libc.llvm.org/) | C 标准库 |
 | Flang | [flang.llvm.org](https://flang.llvm.org/) | Fortran 前端 |
+
+### 11. 测试与验证资源
+
+LLVM 测试基础设施、验证工具与测试套件的官方文档：
+
+| 文档 | 路径 | 内容 |
+|------|------|------|
+| 测试指南 | `llvm/docs/TestingGuide.md` | 测试基础设施完整说明 |
+| test-suite 指南 | `llvm/docs/TestSuiteGuide.md` | 完整程序测试套件使用 |
+| FileCheck 手册 | `llvm/docs/CommandGuide/FileCheck.md` | 模式匹配验证工具 |
+| lit 手册 | `llvm/docs/CommandGuide/lit.md` | 测试运行器 |
+| opt 手册 | `llvm/docs/CommandGuide/opt.md` | 优化器选项 |
+| llc 手册 | `llvm/docs/CommandGuide/llc.md` | 静态编译器选项 |
+| llvm-dwarfdump | `llvm/docs/CommandGuide/llvm-dwarfdump.md` | DWARF 验证 |
+| 调试信息更新 | `llvm/docs/HowToUpdateDebugInfo.md` | Pass 作者调试信息指南 |
+| 源码级调试 | `llvm/docs/SourceLevelDebugging.md` | 调试信息格式和设计 |
+
+**在线资源**：
+
+- [LLVM 测试框架文档](https://llvm.org/docs/TestingGuide.html)
+- [LLVM 源码级调试](https://llvm.org/docs/SourceLevelDebugging.html)
+- [FileCheck 文档](https://llvm.org/docs/CommandGuide/FileCheck.html)
+- [LLVM 测试套件](https://github.com/llvm/llvm-test-suite)
+- [Sanitizer 文档](https://github.com/google/sanitizers/wiki)

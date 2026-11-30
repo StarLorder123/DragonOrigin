@@ -6,6 +6,7 @@
 
 ### 新增
 
+- **LLVM 代码正确性验证**（11-30）— 并入 `Verification_Guide`：验证层次与目标、功能正确性验证（opt/llc/lli）、调试信息验证（llvm-dwarfdump、debugify）、lit/FileCheck 自动化测试框架与测试目录/检查生成、常用工具选项、最佳实践（基线、CI、Sanitizer、模糊与比较测试）、常见问题排查、公开测试集清单与完整验证工作流；术语表新增「测试与验证术语」，参考资料新增「测试与验证资源」
 - **LLVM 编译器分析**（11-21 ~ 11-29）— 从三段式架构初稿与端到端编译流程图起步，逐日补入 LLVM IR 语言参考、优化算法概述、Pass 管理器、InstCombine、GVN、SCCP、DSE、LoopVectorize；并入 `LLVM_Compiler_Analysis` 后，再补 SROA、SLPVectorizer、Inliner、LICM、LoopStrengthReduce 等 Pass，以及优化流水线、汇编/MC 层、TableGen、DWARF 5、源码级调试、术语表与参考资料
 - **LLVM 子项目与工具链**（11-29）— 并入 `LLVM_Subsystems_Analysis`：Clang、LLD、MLIR、compiler-rt、BOLT、Polly、OpenMP，以及 libc/libc++/Flang/LTO/ORC 等组件；术语表新增子项目小节，参考资料新增子项目文档索引
 - **LLDB 解析**（11-29）— 新增 `03-编辑器与IDE/调试器/LLDB解析.md`：Debugger/Target/Process/Thread 等核心类层次，栈展开、断点管理、DWARF 解析、表达式求值、内存读取、ThreadPlan 六类算法，以及插件系统与设计模式
