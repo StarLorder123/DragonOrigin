@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、前端、编辑器与 IDE、编译与调试、计算机基础、人工智能、后端架构等方向的学习内容。共 49 篇笔记，按「领域 → 小类」两级目录组织，完整分类见 [索引](索引.md)。
+个人技术知识库，以 Markdown 笔记记录编程语言、前端、编辑器与 IDE、编译与调试、计算机基础、人工智能、后端架构等方向的学习内容。共 52 篇笔记，按「领域 → 小类」两级目录组织，完整分类见 [索引](索引.md)。
 
 ## 目录结构
 
@@ -23,7 +23,7 @@ DragonOrigin/
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
 - **前端与构建**：React、Vue、Webpack、gulp
-- **编辑器与 IDE**：VSCode 源码解析、Electron、Markdown 编辑器、Web Shell、调试器（LLDB、Codelldb、嵌入式 IDE 可观测性）
+- **编辑器与 IDE**：VSCode 源码解析、Electron、Markdown 编辑器、Web Shell、调试器（JTAG 基础、Arm 与 RISC-V 外部调试、嵌入式 IDE 可观测性、LLDB、Codelldb）
 - **编译与工具链**：编译原理、LLVM 架构、核心优化 Pass、Clang/LLD/MLIR 等子项目与代码验证
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
