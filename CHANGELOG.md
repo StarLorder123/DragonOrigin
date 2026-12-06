@@ -6,6 +6,7 @@
 
 ### 新增
 
+- **Armv7-M Trace 解析**（12-06）— 新增 `03-编辑器与IDE/调试器/Armv7-M Trace解析.md`：合并两篇 trace 源文档《Armv7-M trace：ITM 与 ETM 的设计、使用与上位机分析》与《Armv7-M trace 实走：ITM / DWT 到 SWO 的 D4 包协议》，按「ITM/DWT/ETM 观测对象与数据通路 → D4 包格式（同步/溢出/LTS/GTS/页号/源包）与解码器 → TRCENA/CYCCNTENA/ACPR 配置 → printf 与 RTOS 打点 → SWO/并口/ETB 采集与时间线分析 → ETM 压缩/事件资源/版本/解码 → 选型与故障对照」重排；保留 C1/D4 页码引用与可运行的 Python 解码器，并补术语表
 - **TeleDAP 解析**（12-05）— 新增 `03-编辑器与IDE/调试器/TeleDAP解析.md`：把项目内《设计、测试与代码结构》《MCP-DAP 协议桥接架构》《测试方案》《测试报告》《AI Agent 集成指南》《MCP Inspector 手动测试指南》合并为一篇，按「定位与分层 → 14 个设计取舍 → 桥接机制（四种传输、30 个门控工具、状态机与三层门控、路径/句柄/上下文）→ 代码结构与扩展点 → 测试金字塔（221 个测试函数、环境探针、契约与矩阵测试、7 阶段 E2E、CI 门禁）→ 5 个协议边界 Bug 复盘 → 已知张力与接入排障」组织；统计口径统一到 v0.1.0 工作区（30 个工具、221 个测试函数），并标出 README 中 24 工具 / 196 测试的漂移
 - **RISC-V 外部调试**（12-04）— 新增 `03-编辑器与IDE/调试器/RISC-V外部调试.md`（完整标题见正文 H1）：JTAG/DMI/hart 三层地址「同值不同物」、两次 DR 扫描才取回一笔 DMI 读、`dtmcs.idle` 与 `dmireset` 的边界、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 两条访存发起路径，最后把「镜像送进 Flash」拆成解析/擦除/供数/校验四段的完成证据；入库时去掉 mermaid 非标准属性、合并 `<strong>` 残留标签并补一条同系列互链
 - **Arm 外部调试**（12-03）— 新增 `03-编辑器与IDE/调试器/Arm外部调试.md`（完整标题见正文 H1）：DAP 由 DP 与 AP 组成而非一个寄存器、ADIv5 的 `APSEL`/`APBANKSEL` 两级选择、JTAG-DP 与 SW-DP 各自的请求/响应流水线（孤立 AP 读都要靠 `RDBUFF` 收尾）、MEM-AP 的 `CSW`/`TAR`/`DRW` 总线访问，末节以暂停 Cortex-M4、读 `R0`、恢复串起三层完成证据并与 RISC-V 对照；文件名沿用同目录「短名 + 中文」的习惯，入库时修正 `<strong>` 残留标签、mermaid 非标准属性与一处指向外部图床的「上一篇」链接
@@ -13,6 +14,7 @@
 
 ### 变更
 
+- **trace 互链**（12-06）— `Arm外部调试.md` 末段指向新 trace 笔记；`嵌入式IDE可观测性.md` 文末「相关文档」补 trace 专题一句；`索引.md` 收录新篇并计数 53 → 54；`README.md` 同步篇数与内容主题
 - **Arm 外部调试扩充**（12-06）— `Arm外部调试.md` 同步源文档更新：补入 PPB 地址图与 ROM 表（bit[0] 实现位、`MEMTYPE`、软件锁与 DAP 免锁）、`DHCSR` 位表与读副作用、`DCRSR` 的 `REGSEL` 表与 `DebugReturnAddress` 语义、`DFSR`/`DEMCR` 的停机原因与向量捕获、FPB/DWT/`BKPT` 的实现分工，以及 `DBGEN`/`NIDEN`/`C_DEBUGEN` 授权与两级复位；第 6 节对照表扩为 8 项并补 trace 范围与 CTI 信号。入库时清理 `<strong>` 残留、mermaid 非标准属性与外部「上一篇」链接，`索引.md` 描述同步扩充
 - **调试器系列互链**（12-05）— `嵌入式IDE可观测性.md` 文末「相关文档」由五篇扩为六篇，阅读顺序补上「AI 接入」一段并加入 TeleDAP；`索引.md` 收录新篇，把该条描述里的「另三篇」订正为「另六篇」，计数 52 → 53；`README.md` 同步篇数与内容主题
 - **JTAG 五篇互链**（12-04）— `JTAG调试基础.md` 末尾补上《RISC-V 外部调试》的站内链接；`嵌入式IDE可观测性.md` 文末「相关文档」由四篇扩为五篇，加入 RISC-V 一条；`索引.md` 收录新篇，并把此前少记一篇的计数订正为 52（原写 50，实际 51 条）；`README.md` 同步订正篇数 49 → 52，内容主题补出 JTAG 与 Arm/RISC-V 外部调试
