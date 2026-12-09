@@ -2385,12 +2385,12 @@ $$\max_{S \subseteq V}\ I(S)\quad \text{s.t.}\ \sum_{v \in S} w_v \le N_{\text{D
 同一目录下另有六篇笔记，各自停在这条链路的另一层上。按「扫描链路 → 接入与寻址 → 交互语义 → 引擎实现 → 适配器落地 → AI 接入」的顺序读，正好把这本讲机制与语义的书夹在中间：
 
 - [JTAG调试基础](JTAG调试基础.md) — 本书第 1 章之下的物理层：引脚与电平、TAP 16 状态机、IR/DR 位序与多器件扫描链、边界扫描与片上调试的分界，末节以读取 Cortex-M `R0` 串起「扫描通过」与「寄存器传输完成」这两种不同的完成证据（对应本书 1.1.2、2.1.3.3、4.1.2）。
-- [Arm 外部调试](Arm外部调试.md) — 接上一篇再往下走一层：DAP 由 DP 与 AP 组成而「不是一个寄存器」、ADIv5 的 `APSEL`/`APBANKSEL` 两级选择、JTAG-DP 与 SW-DP 各自的结果回收方式（孤立 AP 读都要靠 `RDBUFF` 收尾）、MEM-AP 的 `CSW`/`TAR`/`DRW`，末节以暂停 Cortex-M4、读 `R0`、恢复把三层完成证据摆在一起（对应本书 1.1、1.3.5、4.1.2）。
-- [RISC-V 外部调试](RISC-V外部调试.md) — 同一层的另一种走法：JTAG/DMI/hart 三层地址同值不同物、两次 DR 扫描才拿到一笔 DMI 读、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 谁发起访存，最后把「镜像送进 Flash」拆成擦除/供数/校验三段各自的完成证据（对应本书 1.2、2.3、5.4）。
+- [Arm 外部调试](Arm/Arm外部调试.md) — 接上一篇再往下走一层：DAP 由 DP 与 AP 组成而「不是一个寄存器」、ADIv5 的 `APSEL`/`APBANKSEL` 两级选择、JTAG-DP 与 SW-DP 各自的结果回收方式（孤立 AP 读都要靠 `RDBUFF` 收尾）、MEM-AP 的 `CSW`/`TAR`/`DRW`，末节以暂停 Cortex-M4、读 `R0`、恢复把三层完成证据摆在一起（对应本书 1.1、1.3.5、4.1.2）。
+- [RISC-V 外部调试](RISC-V/RISC-V外部调试.md) — 同一层的另一种走法：JTAG/DMI/hart 三层地址同值不同物、两次 DR 扫描才拿到一笔 DMI 读、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 谁发起访存，最后把「镜像送进 Flash」拆成擦除/供数/校验三段各自的完成证据（对应本书 1.2、2.3、5.4）。
 - [LLDB解析](LLDB解析.md) — 第 5 章之下的引擎实现：`UnwindLLDB` 的展开循环与 `FuncUnwinders` 的四级回退（5.2）、`BreakpointResolver` 与 `BreakpointSite`（3.2、3.4.2）、`DWARFDebugLine`（5.1.3）、`ThreadPlan` 计划栈（4.1.2）、插件分层与 `ProcessGDBRemote`（5.3）。
 - [Codelldb解析](Codelldb解析.md) — 4.4 与 5.5 之下的落地样本：一个真实 DAP 适配器的模块划分与启动流程、反向连接与 `Auth-Token`、Tokio 与原生线程的混合线程模型、有界通道容量与背压取舍（对应 4.4.1、4.4.6、5.5.2、5.5.6）。
 - [TeleDAP解析](TeleDAP解析.md) — 适配器再往上一层的桥接样本：把 MCP 的无状态工具调用翻译成有状态 DAP 会话，30 个门控工具、三层门控、路径与句柄两种抽象，以及 221 个测试函数的测试设计与协议边界 Bug 复盘（对应第 6 章「AI 辅助调试」与 4.4 节的部署形态）。
 
-trace 方向另见《[Armv7-M Trace解析](<Armv7-M Trace解析.md>)》——从 ITM/DWT 到 SWO 的 D4 包格式、ETM 指令流与采集解码；它和本书共享 PPB 与 DAP 的底层，但关注的是不停机观测。
+trace 方向另见《[Armv7-M Trace解析](<Arm/Armv7-M Trace解析.md>)》——从 ITM/DWT 到 SWO 的 D4 包格式、ETM 指令流与采集解码；它和本书共享 PPB 与 DAP 的底层，但关注的是不停机观测。
 
 六篇与本书的分工可以一句话概括：本书回答「这条链路为什么长成这样」，它们回答「这条链路的某一段在代码里长什么样」。前者的判据是语义是否自洽，后者的判据是寄存器与时序是否对得上——两者都不能替代对方。

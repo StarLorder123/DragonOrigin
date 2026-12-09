@@ -189,7 +189,7 @@ ROM 表按偏移依次给出 SCS、DWT、FPB、ITM、TPIU、ETM 六项，读一�
 
 ## 6. 对照 RISC-V：能类比的是什么，不能类比的是什么？
 
-> 同系列另有两篇：《[JTAG调试基础](JTAG调试基础.md)》从 TAP 扫描、IR/DR 位序讲到读 `R0` 的链路分层；《[RISC-V 外部调试](RISC-V外部调试.md)》是同一层的另一种走法，本篇第 6 节与它逐项对照。
+> 同系列另有两篇：《[JTAG调试基础](../JTAG调试基础.md)》从 TAP 扫描、IR/DR 位序讲到读 `R0` 的链路分层；《[RISC-V 外部调试](../RISC-V/RISC-V外部调试.md)》是同一层的另一种走法，本篇第 6 节与它逐项对照。
 
 | 要解决的问题 | RISC-V 外部调试 | Arm ADIv5 + Cortex-M4 |
 | --- | --- | --- |
@@ -205,3 +205,70 @@ ROM 表按偏移依次给出 SCS、DWT、FPB、ITM、TPIU、ETM 六项，读一�
 **MEM-AP 的总线访问角色更像 RISC-V 的 SBA，而不是整个 RISC-V DM。** RISC-V 的典型流程把停机、恢复和抽象命令集中暴露在 DM 寄存器里；本例中的 Arm 则先拿到一条可寻址的片上访问通道，再去操作各自的核心调试组件。Flash 烧录也遵循这个分工：MEM-AP 可以把数据送到可达的 RAM 或访问芯片允许的控制器地址，但 ADIv5 不规定统一的 Flash 擦写命令。
 
 两者的差别还在于“调试”这个词覆盖的范围。RISC-V 的外部调试规范主要定义停机、寄存器访问与断点这类控制面；Armv7-M 把 trace 也写进了架构：ITM 负责软件事件与时间戳，DWT 负责观察点、PC 采样与性能计数，二者经 ITM 仲裁后送 TPIU，`DEMCR.TRCENA`、`ITM_TCR.ITMENA`/`TXENA`、`DWT_CTRL.CYCCNTENA` 逐级门控（C1.7、C1.10，C1-709–C1-754）。这部分不参与停机流程，却决定了 SWO 上到底有没有数据——排查“连上了但没有 trace”时，先看这三个使能位，比先怀疑接线更有效。多核场景下还有一组与停机相关、但不经过 MEM-AP 的信号：`EDBGRQ`（外部调试请求）、`HALTED`（跨核停机通知）、`DBGRESTART`（外部重启），通常接到 CoreSight CTI 做交叉触发（C1.3.2，C1-691–C1-692）。SWO 侧的包格式、寄存器配置顺序与解码要点见《[Armv7-M Trace解析](<Armv7-M Trace解析.md>)》；指令编码与 A7 清单见《[Armv7-M 指令集解析](<Armv7-M 指令集解析.md>)》。
+
+## 7. 调试寄存器速查
+
+本笔记与 DDI0403E.e 逐条核对过；下面两张表是那次核对留下的可操作部分：按地址排列的寄存器速查，以及真机复核步骤。地址都在 PPB 内。
+
+| 地址 | 名称 | 类型 | 关键位 / 约束 | 出处 |
+| --- | --- | --- | --- | --- |
+| `0xE000ED30` | `DFSR` | RW | `EXTERNAL`/`VCATCH`/`DWTTRAP`/`BKPT`/`HALTED`；写 1 清零 | C1-699 |
+| `0xE000EDF0` | `DHCSR` | RW | `DBGKEY`；`S_RESET_ST`/`S_RETIRE_ST` 读清；`C_MASKINTS` 与 `C_HALT` 耦合 | C1-700 |
+| `0xE000EDF4` | `DCRSR` | WO | `REGWnR`[16]、`REGSEL`[6:0]；仅 Debug state 可访问 | C1-703 |
+| `0xE000EDF8` | `DCRDR` | RW | 数据寄存器；复位值 UNKNOWN；可作消息通道 | C1-704 |
+| `0xE000EDFC` | `DEMCR` | RW | `TRCENA`[24]、`MON_*`[19:16]、`VC_*`[10:4,0]；本地复位只清 [19:16] | C1-706 |
+| `0xE0001000` | `DWT_CTRL` | RW | `NUMCOMP`[31:28]、`NOTRCPKT`/`NOEXTTRIG`/`NOCYCCNT`/`NOPRFCNT`、`CYCCNTENA` | C1-737 |
+| `0xE0001004` | `DWT_CYCCNT` | RW | Debug state 下停止计数 | C1-741 |
+| `0xE000101C` | `DWT_PCSR` | RO | 读回 `0xFFFFFFFF` 不代表停机 | C1-745 |
+| `0xE0001020+16n` | `DWT_COMPn` | RW | 比较值 | C1-745 |
+| `0xE0001024+16n` | `DWT_MASKn` | RW | 地址掩码 0–31 位 | C1-745 |
+| `0xE0001028+16n` | `DWT_FUNCTIONn` | RW | `MATCHED`[24]、`FUNCTION`[3:0]、`DATAVMATCH`[8] | C1-746 |
+| `0xE0002000` | `FP_CTRL` | RW | `KEY`[1] 必须为 1；`NUM_CODE`/`NUM_LIT`；`ENABLE`[0] | C1-756 |
+| `0xE0002004` | `FP_REMAP` | RW | `RMPSPT`[29]；`REMAP`[28:5] 落在 SRAM | C1-758 |
+| `0xE0002008+4n` | `FP_COMPn` | RW | v1 的 `REPLACE`；v2 的 `BE`/`BPADDR`/`FE` | C1-758 |
+| `0xE0000000+4n` | `ITM_STIMn` | RW | 字节/半字/字访问；`FIFOREADY`[0] | C1-714 |
+| `0xE0000E00` | `ITM_TER0` | RW | 每个激励口的使能 | C1-714 |
+| `0xE0000E40` | `ITM_TPR` | RW | 8 口一组管非特权访问 | C1-715 |
+| `0xE0000E80` | `ITM_TCR` | RW | `ITMENA`[0]、`TSENA`[1]、`TXENA`[3]、`BUSY`[23] | C1-716 |
+| `0xE0040010` | `TPIU_ACPR` | RW | `SWOSCALER` = 异步参考时钟 / SWO − 1 | C1-752 |
+| `0xE00400F0` | `TPIU_SPPR` | RW | `TXMODE`：并行 / Manchester / NRZ | C1-753 |
+| `0xE0040FC8` | `TPIU_TYPE` | RO | `NRZVALID`/`MANCVALID`/`PTINVALID`/`FIFOSZ` | C1-753 |
+| `0xE00FF000` | ROM 表 | RO | 条目 bit[0] 表示组件实现；`0xFCC` 为 `MEMTYPE` | C1-686 |
+
+## 8. 复核清单
+
+以下步骤用来验证本笔记的关键论断，任选 pyOCD / OpenOCD / J-Link，只要走 DAP：
+
+1. **ROM 表**：读 `0xE00FF000` 起 8 个字，确认 bit[0] 与板上实际组件一致；再读 `0xE00FFFF0`–`0xE00FFFFC` 的 `CID0`–`CID3` 应为 `0x0D`/`0x10`/`0x05`/`0xB1`（D1-766）。
+2. **授权**：读 `DHCSR`；若目标是安全/受限芯片，在关闭调试授权后重复 §5 的停机流程，观察 `S_HALT` 是否永远为 0——这验证的是授权，不是时序。
+3. **读副作用**：先制造一次复位（`AIRCR.SYSRESETREQ` 或本地复位），然后**一次**读 `DHCSR`，应看到 `S_RESET_ST=1`；再读一次，`S_RESET_ST` 应为 0。
+4. **`C_MASKINTS` 约束**：在停机状态下对比“一次写清 `C_HALT` 并改 `C_MASKINTS`”与“两次写”，前者行为不可依赖（C1-702）。
+5. **停机原因**：分别制造 `BKPT`、DWT 观察点、`VC_HARDERR` 向量捕获，读 `DFSR` 应分别得到 `BKPT`/`DWTTRAP`/`VCATCH`；恢复前清零 `DFSR`，用下一次停机的 `DFSR` 验证归因。
+6. **FPB**：写 `FP_CTRL` 时故意不带 `KEY`，确认写入被忽略；再按 `NUM_CODE` 设置 `FP_COMPn`，确认断点只在 Code 区生效（v1）。
+7. **trace 门控**：保持 `DEMCR.TRCENA=0` 时读 `DWT_CTRL` 应为 UNKNOWN；依次打开 `TRCENA`、`ITM_TCR.ITMENA`、`CYCCNTENA`、`TXENA`，观察 SWO 上是否出现同步包与激励口数据。
+
+## 9. 在 858 页手册中的位置
+
+本笔记只用了 DDI0403E.e 的 Part C（C1，82 页）和附录 D1/D4。手册共 858 页（正文 824），比例大致如下：
+
+| 部分 | 章 | 印刷页 | 页数 | 内容 |
+| --- | --- | --- | ---: | --- |
+| A 应用级 | A1–A7 | A1-20 – A7-506 | 488 | 指令集与应用可见的编程模型 |
+| B 系统级 | B1–B5 | B1-509 – B5-678 | 170 | 异常、内存、地址空间、CPUID |
+| C 调试 | C1 | C1-682 – C1-761 | 82 | 本笔记与 trace 系列的主题 |
+| D 附录 | D1–D8 | D1-766 – D8-848 | 84 | ID、废弃特性、伪代码、索引 |
+| 术语表 | Glossary | 849–858 | 10 | 缩写与术语 |
+
+调试只占十分之一；最大的一块是 A7 的指令详情（336 页），它已按 A4–A7 另整理成《[Armv7-M 指令集解析](<Armv7-M 指令集解析.md>)》。真正塑造系统行为的是 Part B——调试中遇到的“停不下来/停错地方/异常归因”多数要回到 B1 的异常模型。
+
+**Part B 里与调试直接相关的三处：**
+
+- **B1 异常模型**（B1-510 起）：异常号 1–15 固定（Reset、NMI、HardFault、MemManage、BusFault、UsageFault、SVCall、DebugMonitor、PendSV、SysTick），16 起是外部中断；向量表与 `VTOR`、压栈/解栈、tail-chaining、late arrival、derived exception、lockup 与 FP lazy stacking 都在这里。`DFSR` 的五个停机原因位要和这套模型一起读。
+- **B3 地址空间**（B3-592 起）：8 个 0.5 GB 分区；**PPB（`0xE0000000`–`0xE00FFFFF`）始终使用默认内存映射，MPU 改不了**——这是调试寄存器“绕不过去”的原因；SCS 里是 SCB/NVIC/SysTick/MPU 与调试寄存器。
+- **B4 CPUID**（B4-644 起）：`ID_DFR0[23:20]` 是“支持 M profile 内存映射调试模型”的位，可与 ROM 表互相印证；`MIDR`/`CTR`/`ID_ISAR*` 用来确认核与指令集能力。
+
+**手册不管什么**（避免拿它当实现手册）：ADIv5 的 DP/AP 线协议与寄存器；ETM 的寄存器与包格式；CoreSight 拓扑、CTI、ETB；cache 大小、MPU 区域数、IRQ 条数、组件是否存在（IMPLEMENTATION DEFINED，查芯片 TRM 与 CPUID）；周期数、流水线等实现细节；勘误；TrustZone/虚拟化/AArch64（属于 Armv8-M/A）。
+
+**调试器/性能工具的最低读法**：C1 全部 + D1（CoreSight ID/锁）+ D4（ITM/DWT 包）+ B4.3（确认调试模型）；A7 只当字典查，B1.5 在遇到异常归因时补。Part A 的章节图、A2/A3 上下文与附录 D2/D3/D6–D8 的用法见《[Armv7-M 指令集解析](<Armv7-M 指令集解析.md>)》§9。
+
+四个容易忽略的点：`VTOR` 复位值由实现定义（B1-525），复位后向量表不一定在 `0x00000000`；PPB 不受 MPU 约束；32 位 Thumb 指令占两个半字，断点/比较器要配第一个半字；D5 只有 6 页，却是 M→R 移植的清单（端序、应用级、系统级、调试）。
