@@ -6,7 +6,7 @@
 
 ### 新增
 
-- **probe-rs 解析**（12-10）— 新增 `03-编辑器与IDE/调试器/probe-rs解析.md`：以五部分 16 章加附录 A–F 的提纲形式收录——项目定位与 crate 分层（Probe/Session/Core/MemoryInterface/Target 五个抽象、attach/flash/run 三条数据流）、探针与传输层（SWD/JTAG/cJTAG、批量事务与队列、ESP USB-JTAG 与 Linux gpiod 插件探针）、Arm/RISC-V/Xtensa 调试序列与 YAML 目标注册表、FlashLoader 与 CMSIS-Pack 烧录、RTT 与半主机、DAP/GDB server 与 DWARF/SVD、ITM/SWO 与 profile、CLI 与 postcard-rpc 远程、厂商插件与测试发布，末两章与 OpenOCD 对比并给出选型与风险
+- **probe-rs 解析**（12-10 ~ 12-12）— 新增 `03-编辑器与IDE/调试器/probe-rs解析.md`：五部分 16 章加附录 A–F 的骨架——项目定位与 crate 分层（Probe/Session/Core/MemoryInterface/Target 五个抽象、attach/flash/run 三条数据流）、探针与传输层（SWD/JTAG/cJTAG、批量事务与队列、ESP USB-JTAG 与 Linux gpiod 插件探针）、Arm/RISC-V/Xtensa 调试序列与 YAML 目标注册表、FlashLoader 与 CMSIS-Pack 烧录、RTT 与半主机、DAP/GDB server 与 DWARF/SVD、ITM/SWO 与 profile、CLI 与 postcard-rpc 远程、厂商插件与测试发布，末两章与 OpenOCD 对比并给出选型与风险；12-12 起按源文档逐章展开，第 1 章《项目概览》已并入正文（1.1–1.7 升为节标题、章末补 1.8 参考资料，去掉「本章要点」导语块，上游仓库链接改为代码路径，表格统一为 `| --- |` 样式）
 - **Armv7-M ETM 事件与指令**（12-08）— 新增 `03-编辑器与IDE/调试器/Armv7-M ETM 事件与指令.md`：ETM 六类事件资源与 trigger/filter 的区别、指令→事件总表、DWT `CMPMATCH` 桥、六个可落地用法与常见坑；入库时把源文档的跨目录链接改为站内链接（trace、指令集、Arm 外部调试、DWARF），并把末节改为「相关文档」
 - **Armv7-M 指令集解析**（12-07）— 新增 `03-编辑器与IDE/调试器/Armv7-M 指令集解析.md`：按 DDI 0403E.e 的 A4–A7 组织 16/32 位编码、IT 块、立即数与对齐限制，并把 A7.7 的 263 条指令按 12 类整理成表（位宽、扩展、异常、页码），补别名/伪指令、汇编器与反汇编器视角、统计与数据清单用法；入库时去掉指向源目录 CSV 与未收录笔记的链接，补与 Arm 调试、trace 两篇的互链
 - **Armv7-M Trace 解析**（12-06）— 新增 `03-编辑器与IDE/调试器/Armv7-M Trace解析.md`：合并两篇 trace 源文档《Armv7-M trace：ITM 与 ETM 的设计、使用与上位机分析》与《Armv7-M trace 实走：ITM / DWT 到 SWO 的 D4 包协议》，按「ITM/DWT/ETM 观测对象与数据通路 → D4 包格式（同步/溢出/LTS/GTS/页号/源包）与解码器 → TRCENA/CYCCNTENA/ACPR 配置 → printf 与 RTOS 打点 → SWO/并口/ETB 采集与时间线分析 → ETM 压缩/事件资源/版本/解码 → 选型与故障对照」重排；保留 C1/D4 页码引用与可运行的 Python 解码器，并补术语表
