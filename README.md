@@ -120,7 +120,7 @@ _VSCode 源码、Electron、调试器、编译原理与 LLVM 工具链_
 - [Armv7-M 指令集解析](03-toolchain-debuggers/debuggers/arm/armv7-m-instruction-set.md) — 按 DDI 0403E.e 的 A4–A7 整理：16/32 位编码体系、Thumb-2 与 IT 块、立即数与对齐限制，以及 263 条指令的 12 类清单（位宽/扩展/异常/页码）和汇编、反汇编视角
 - [Armv7-M ETM 事件与指令](03-toolchain-debuggers/debuggers/arm/armv7-m-etm-events-and-instructions.md) — ETM 六类事件资源与 trigger/filter 的区别、指令→事件总表（地址/数据/异常）、DWT `CMPMATCH` 桥，以及函数级 trace、变量写追踪、崩溃现场等六个可落地用法
 - [RISC-V外部调试](03-toolchain-debuggers/debuggers/risc-v/risc-v-external-debugging.md) — JTAG/DMI/hart 三层地址、两次 DR 扫描取一笔 DMI 读、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 的访存发起方式，以及从擦除到校验的 Flash 烧录路径
-- [probe-rs解析](03-toolchain-debuggers/debuggers/probe-rs.md) — 五部分 16 章，第 1 章已展开为正文：Probe/Session/Core/MemoryInterface 抽象与 attach/flash/run 三条数据流、SWD/JTAG/cJTAG 与批量事务、Arm/RISC-V/Xtensa 调试序列与 target 注册表、CMSIS-Pack 烧录、RTT 与半主机、DAP/GDB server 与 DWARF、ITM/SWO 与 profile、CLI/RPC 远程与厂商插件，末章与 OpenOCD 对比选型
+- [probe-rs解析](03-toolchain-debuggers/debuggers/probe-rs.md) — 五部分 16 章，第 1–2 章已展开为正文：项目定位与 crate 分层、Probe/Session/Core/MemoryInterface/Target 五个抽象与 attach/flash/run 三条数据流、SWD/JTAG/cJTAG 与批量事务、Arm/RISC-V/Xtensa 调试序列与 target 注册表、CMSIS-Pack 烧录、RTT 与半主机、DAP/GDB server 与 DWARF、ITM/SWO 与 profile、CLI/RPC 远程与厂商插件，末章与 OpenOCD 对比选型
 - [TeleDAP解析](03-toolchain-debuggers/debuggers/teledap.md) — MCP↔DAP 有状态桥接：按协议/领域/桥接/入口四层切分与 14 个设计取舍，四种传输、30 个状态门控工具与一次上下文快照，以及 221 个测试函数的金字塔、环境探针、契约测试与 5 个协议边界 Bug 复盘
 
 #### 编译原理

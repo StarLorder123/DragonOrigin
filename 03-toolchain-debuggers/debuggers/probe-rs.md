@@ -229,13 +229,521 @@ probe-rs 的差异化可以归纳为四点：
 
 ### 第 2 章 总体架构
 
-- 2.1 分层架构：工具层 → 协议/调试层 → 核心库 → 硬件
-- 2.2 五个核心抽象：Probe、Session、Core、MemoryInterface、Target/Registry
-- 2.3 三条主数据流：attach、flash、run/debug
-- 2.4 crate 地图与依赖关系
-- 2.5 Feature flags 与可裁剪性
-- 2.6 插件机制：vendor、probe、image format、target
-- 2.7 本章小结
+#### 2.1 分层架构
+
+从代码组织看，probe-rs 不是“一个巨大的 `main.rs` + 一堆驱动”，而是有明显层次的库。可以先用四个宏观层次理解：
+
+```text
+工具层 → 协议/调试层 → 核心库 → 硬件
+```
+
+进一步展开，实际实现可以细分为六层：
+
+```mermaid
+flowchart TB
+    subgraph F[前端与协议]
+        CLI[CLI / cargo runner]
+        DAP[DAP server]
+        GDB[GDB server]
+        RPC[RPC 客户端/本地 server]
+        SERVE[probe-rs serve]
+    end
+
+    subgraph S[会话与服务]
+        SESS[Session / Core]
+        FLASH[flashing]
+        RTT[RTT / semihosting]
+        DBG[probe-rs-debug]
+    end
+
+    subgraph T[目标抽象]
+        TARGET[Target / Registry]
+        SEQ[debug sequences]
+    end
+
+    subgraph A[架构调试接口]
+        ARM[ARM DP/AP/CoreSight]
+        RISCV[RISC-V DTM]
+        XTENSA[Xtensa XDM]
+    end
+
+    subgraph P[探针驱动]
+        PROBE[DebugProbe / ProbeFactory]
+    end
+
+    subgraph H[硬件与传输]
+        USB[USB / serial / GPIO]
+        WIRE[SWD / JTAG / cJTAG]
+    end
+
+    CLI --> RPC
+    DAP --> RPC
+    GDB --> RPC
+    RPC -->|本地| SESS
+    RPC -->|远程| SERVE
+    SERVE --> SESS
+    SESS --> FLASH
+    SESS --> RTT
+    SESS --> DBG
+    SESS --> TARGET
+    SESS --> SEQ
+    SESS --> ARM
+    SESS --> RISCV
+    SESS --> XTENSA
+    ARM --> PROBE
+    RISCV --> PROBE
+    XTENSA --> PROBE
+    PROBE --> USB
+    PROBE --> WIRE
+```
+
+各层的职责如下：
+
+| 层次 | 主要模块 | 职责 |
+| --- | --- | --- |
+| **前端与协议** | `probe-rs-tools` 的 `cmd/`、`rpc/` | CLI 命令、DAP server、GDB server、`serve`、RPC 客户端 |
+| **会话与服务** | `session.rs`、`core.rs`、`flashing/`、`rtt.rs`、`semihosting.rs`、`probe-rs-debug` | 会话生命周期、内核操作、烧录、RTT/半主机、DWARF 调试 |
+| **目标抽象** | `config/`、`probe-rs-target` | 目标描述、内存映射、Flash 算法、调试序列、目标查找 |
+| **架构调试接口** | `architecture/arm`、`architecture/riscv`、`architecture/xtensa` | DP/AP、CoreSight、DTM、XDM，把“调试协议”翻译成统一操作 |
+| **探针驱动** | `probe/` 下的各驱动 | CMSIS-DAP、ST-Link、J-Link、FTDI、WCH-Link 等 |
+| **硬件与传输** | USB、串口、GPIO、SWD/JTAG 引脚 | 真正和目标芯片通信的物理层 |
+
+这六层是逻辑视图，不是 crate 的一一对应：`probe-rs` 覆盖会话、目标、架构、探针、传输；`probe-rs-tools` 覆盖前端与 RPC；`probe-rs-target` 只提供目标 schema；`probe-rs-debug` 横跨会话服务层。
+
+这个分层的关键点是：**硬件差异被尽量压到下面两层**。上层看到的不是“这是 ST-Link 还是 J-Link”，也不是“这是 Cortex-M 还是 RISC-V”，而是 `Session` 和 `Core`。只有需要厂商特殊行为时，才会通过调试序列、目标描述或插件下沉。
+
+需要强调的是，**RPC 并不是一个可选的附加功能，而是前端的主要边界**。`probe-rs` CLI 在本地也会启动一个进程内 RPC server，然后把自己当成 RPC 客户端；DAP server 和 GDB server 同样通过 RPC 访问目标。这样本地和远程走的是同一套命令实现，而不是两套逻辑。例外是 `trace`、`itm`、`benchmark`、`profile`、`complete` 等少数命令，它们仍直接使用本地的 `Registry`/`Lister`，因此不支持远程模式。
+
+#### 2.2 五个核心抽象
+
+probe-rs 的公共 API 基本围绕五个抽象展开。理解它们的职责和生命周期，比记住模块名更重要。
+
+| 抽象 | 位置 | 角色 | 生命周期 |
+| --- | --- | --- | --- |
+| **`Probe`** | `probe.rs` | 一个已打开的调试探针句柄，包装 `Box<dyn DebugProbe>` | `attach()` 时被消费，所有权移入 `Session` |
+| **`Session`** | `session.rs` | 一次活跃的调试会话，持有目标、架构接口和所有内核状态 | 长生命周期；建议作为唯一长期持有的句柄 |
+| **`Core<'session>`** | `core.rs` | 某个内核的临时视图，提供 halt/run/step/断点/寄存器/内存访问 | 短生命周期；借用 `Session`，用完即弃 |
+| **`MemoryInterface`** | `memory/mod.rs` | 统一的内存读写 trait，按 8/16/32/64 位和块访问 | 由 `Core` 和 `MemoryAccessPort` 实现 |
+| **`Target` + `Registry`** | `config/`、`probe-rs-target` | 芯片的静态描述与查找表 | `Target` 被克隆进 `Session`；`Registry` 独立存在 |
+
+##### 2.2.1 `Probe`：探针句柄
+
+`Probe` 是一个很薄的包装：
+
+```rust
+pub struct Probe {
+    inner: Box<dyn DebugProbe>,
+    attached: bool,
+}
+```
+
+它把“探针驱动”抽象成 `DebugProbe` trait，把“发现/创建探针”抽象成 `ProbeFactory` trait。`Lister` 遍历全局驱动表，调用各工厂的 `list_probes()`/`open()`，最终得到 `Probe`。
+
+`Probe::attach(self, target, permissions)` 会消费 `self`，把探针所有权交给 `Session`。这是一个有意为之的设计：**一个探针在同一时刻只能有一个所有者**，避免多个会话同时操作同一个探针。
+
+##### 2.2.2 `Session`：会话与所有权中心
+
+`Session` 的核心字段是：
+
+```rust
+pub struct Session {
+    target: Target,
+    interfaces: ArchitectureInterface,
+    cores: Vec<CombinedCoreState>,
+    configured_trace_sink: Option<TraceSink>,
+    memory_map_detected: bool,
+}
+```
+
+它负责：
+
+- 持有解析后的 `Target`（内存映射、Flash 算法、调试序列等）；
+- 持有架构接口（ARM DAP、JTAG、或 ARM + RISC-V over mem-AP 的混合形态）；
+- 为每个内核保存 `CombinedCoreState`（通用状态 + 架构特定状态）；
+- 记录 trace sink 和“内存映射是否已探测”等会话级状态；
+- 提供 `core()`、`memory_access_port()`、`detect_memory_map()` 等入口。
+
+`Session::new()` 做的是**会话级初始化**：解析目标、选择 ARM DAP 或 JTAG 路径、初始化调试端口（ARM 路径会执行解锁/复位序列）、为每个内核打开调试。真正“把某个内核包装成 `Core` 视图”的动作发生在 `Session::core()`。
+
+##### 2.2.3 `Core<'session>`：临时视图
+
+`Core` 不拥有状态，它只是 `Session` 的一个借用视图：
+
+```rust
+pub struct Core<'probe> {
+    id: usize,
+    name: &'probe str,
+    target: &'probe Target,
+    inner: Box<dyn CoreInterface + 'probe>,
+}
+```
+
+`CoreInterface` 定义 halt/run/step、寄存器、断点、向量捕获等操作；`Core` 通过 `Box<dyn CoreInterface>` 做动态分发。`Core` 同时实现 `MemoryInterface`，所以读写内存既可以直接在 `Core` 上做，也可以通过 `MemoryAccessPort` 做。
+
+文档里特别强调：**不要把 `Core` 长期存起来**。因为它借用 `Session`，长期持有会阻塞其他使用者；正确的做法是“用的时候取、用完就放”。这也是为什么 `Session::core()` 被设计成频繁调用、内部只做轻量包装。
+
+##### 2.2.4 `MemoryInterface`：统一内存访问
+
+`MemoryInterface` 是 probe-rs 最基础的 trait 之一：
+
+```rust
+pub trait MemoryInterface<ERR = Error> {
+    fn read_32(&mut self, address: u64, data: &mut [u32]) -> Result<(), ERR>;
+    fn read_8(&mut self, address: u64, data: &mut [u8]) -> Result<(), ERR>;
+    // ...
+}
+```
+
+它有两个重要设计：
+
+- **错误类型泛型化**：核心库用 `probe_rs::Error`，但底层实现可以用更具体的错误类型；
+- **批量操作**：除了单字读写，还提供 `read`/`write` 以及批量 `Operation`，让探针可以把多次访问合并成一次传输。
+
+`Core` 和 `MemoryAccessPort` 都实现这个 trait。`MemoryAccessPort` 的价值在于：某些操作（例如 RTT）只需要访问内存，不需要“某个内核”的完整语义；通过 memory port 可以绕开内核，直接走 AP（目前主要面向 ARM）。
+
+##### 2.2.5 `Target` 与 `Registry`：静态描述与查找
+
+`Target` 是“某个具体芯片”的完整描述：
+
+```rust
+pub struct Target {
+    pub name: String,
+    pub cores: Vec<Core>,
+    pub memory_ports: Vec<MemoryPort>,
+    pub flash_algorithms: Vec<RawFlashAlgorithm>,
+    pub memory_map: Vec<MemoryRegion>,
+    pub debug_sequence: DebugSequence,
+    pub rtt_scan_regions: ScanRegion,
+    pub jtag: Option<Jtag>,
+    // ...
+}
+```
+
+`DebugSequence` 按架构分成 ARM、RISC-V、Xtensa 三个 trait 对象，负责厂商特有的解锁、复位、调试使能、内存映射探测等动作。
+
+`Registry` 是目标查找表，支持三种解析方式（`TargetSelector`）：
+
+| 选择方式 | 行为 |
+| --- | --- |
+| `Unspecified(name)` | 按名字在 `Registry` 中精确/模糊匹配 |
+| `Specified(Target)` | 直接使用调用方提供的 `Target` |
+| `Auto` | 先 attach 到未知目标，再通过厂商检测逻辑自动识别 |
+
+`Registry::from_builtin_families()` 会把构建期内嵌的目标加载进来，并附加通用目标；插件还可以通过 `add_builtin_target` 追加目标。
+
+#### 2.3 三条主数据流
+
+##### 2.3.1 attach：从探针到 `Core`
+
+attach 是 probe-rs 最核心的流程。它分成“会话级”和“内核级”两段。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as 用户/CLI
+    participant L as Lister/ProbeFactory
+    participant P as Probe
+    participant R as Registry
+    participant S as Session
+    participant A as ArchitectureInterface
+    participant C as Core
+
+    U->>L: list_all() / open()
+    L-->>U: Probe
+    U->>P: attach(selector, permissions)
+    P->>R: 解析 TargetSelector
+    R-->>P: Target
+    P->>S: Session::new(probe, target, ...)
+    S->>A: 选择 ARM DAP 或 JTAG 路径
+    A-->>S: ArchitectureInterface
+    U->>S: core(0)
+    S->>A: attach(target, core_state)
+    A->>C: 创建 Core 视图
+    C-->>U: Core
+```
+
+具体步骤：
+
+1. **发现探针**：`Lister` 遍历全局 `ProbeFactory`，列出/打开 `Probe`。
+2. **解析目标**：`TargetSelector` 交给 `Registry`，得到 `Target`；`Auto` 模式会先 `attach_to_unspecified()`，再由 `vendor::auto_determine_target` 识别芯片。
+3. **创建会话**：`Session::new()` 根据 `target.uses_arm_debug_interface()` 选择两条路径之一：
+   - **ARM DAP 路径**：初始化 DP/AP，执行调试序列的解锁/复位，建立 `ArmDebugInterface`；如果是 RP235x 这类“ARM DAP + RISC-V 核通过 mem-AP 访问”的目标，会构造 `ArmWithRiscv` 混合接口。
+   - **JTAG 路径**：扫描 JTAG 链，按 TAP 选择 RISC-V 或 Xtensa 接口。
+4. **内核级 attach**：`Session::core(index)` 调用 `ArchitectureInterface::attach()`，再由 `CombinedCoreState` 分派到 `attach_arm`/`attach_riscv`/`attach_xtensa`，最终构造具体的 `Core` 视图。
+5. **状态保留**：每个内核的通用状态和架构特定状态都留在 `Session.cores` 里；`Core` 只是临时借用。
+
+一个容易忽略的点：`Session::new()` 已经为每个内核执行了调试使能（例如 ARM 的 `debug_core_start`），但 `Session::core()` 仍会执行架构相关的 attach 逻辑。这样设计是为了让“会话建立”和“内核视图建立”解耦，支持多核、延迟 attach 和重复取用。
+
+##### 2.3.2 flash：从镜像到非易失存储
+
+烧录流程可以概括为“加载镜像 → 生成计划 → 选择 Flasher → 擦除/编程/校验”。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant CLI as CLI/RPC
+    participant DL as download_file
+    participant S as Session
+    participant T as Target
+    participant FL as FlashLoader
+    participant F as Flasher
+    participant C as Core
+
+    CLI->>DL: 路径 + 镜像格式
+    DL->>S: detect_memory_map()
+    DL->>T: flash_loader()
+    DL->>FL: load_image()
+    FL-->>DL: FlashBuilder 中待写数据
+    DL->>FL: commit(options)
+    FL->>F: prepare_plan / new
+    F->>C: 将 FLM 算法加载到目标 RAM
+    F->>C: erase / program / verify
+    F-->>FL: 进度与结果
+```
+
+关键点：
+
+- **内存映射可能要先探测**：`download_file` 会调用 `session.detect_memory_map()`，让调试序列根据实际芯片补充区域；每个会话只探测一次。
+- **`FlashLoader` 只负责“数据和计划”**：`load_image` 把 ELF/BIN/IHEX/UF2 的内容加入 `FlashBuilder`，并按 `Target` 的内存映射检查地址合法性。
+- **`commit` 才真正操作硬件**：它按 NVM 区域生成计划，选择 RAM 算法 `Flasher` 或 `HostSideFlasher`，再执行擦除、编程、校验。
+- **策略由 `DownloadOptions` 控制**：`preverify`、`verify`、`do_chip_erase`、`skip_erase`、`keep_unwritten_bytes`、`dry_run`、双缓冲、算法偏好等，都在这一层生效。
+- **进度与错误**：`FlashProgress` 负责进度条/事件；`FlashError` 区分算法、校验、内存映射等失败原因。
+
+`Flasher` 会先把 CMSIS-Pack FLM 算法加载到目标 RAM，再通过算法暴露的 `init`/`erase_sector`/`program_page`/`verify` 等入口操作 Flash。`HostSideFlasher` 则用于不适合在目标上运行算法的场景（例如某些外部 Flash 或特殊芯片）。
+
+##### 2.3.3 run/debug：从前端到目标
+
+运行和调试是前端最常走的路径。probe-rs 的做法是：**把“前端”和“目标访问”用 RPC 隔开**。
+
+```mermaid
+flowchart LR
+    IDE[VSCode] --> DAP[DAP server]
+    GDB[GDB client] --> GDBSTUB[GDB server]
+    CLI[CLI 命令] --> CLIENT
+
+    DAP --> BACKEND[RpcBackend]
+    GDBSTUB --> IFACE[SessionInterface]
+    BACKEND --> CLIENT[RpcClient]
+    IFACE --> CLIENT
+
+    CLIENT -->|进程内| LOCAL[本地 RPC server]
+    CLIENT -->|WebSocket/SSH/Unix| REMOTE[probe-rs serve]
+
+    LOCAL --> HANDLERS[RPC handlers]
+    REMOTE --> HANDLERS
+    HANDLERS --> SESSION[Session / Core]
+    SESSION --> PROBE[Probe / 目标]
+```
+
+三条典型路径：
+
+| 前端 | 路径 |
+| --- | --- |
+| **`probe-rs run` / `attach`** | CLI → `RpcClient` → 本地/远程 RPC server → `attach`/`flash`/`monitor` 等 handler → `Session` |
+| **VSCode DAP** | DAP JSON → `DebugAdapter` → `RpcBackend` → `RpcClient` → RPC server → `Session`；DWARF 栈展开在 server 侧完成 |
+| **GDB** | GDB remote 协议 → gdbstub → `SessionInterface` → `RpcClient` → RPC server → `Session` |
+
+关键设计：
+
+- **本地也走 RPC**：`run_app` 在本地创建一个进程内 RPC server，用内存通道连接 `RpcClient`；远程则连接 `probe-rs serve`。这样 CLI/DAP/GDB 的命令实现不需要区分本地/远程。
+- **DAP 前端很薄**：`probe-rs-debug` 的 DWARF 解析、栈展开、变量求值在 RPC server 侧执行，DAP 只负责协议编解码和展示。这样远程调试不需要把 ELF/DWARF 送到客户端。
+- **RTT/半主机也是 RPC 事件**：RTT 数据通过 `RttEvent` topic 推送，半主机通过 `SemihostingEvent` 推送；DAP 再把它们转成自定义事件（RTT 窗口、控制台输出）。
+- **例外**：`trace`、`itm`、`benchmark`、`profile`、`complete` 不走 RPC，而是直接在本地使用 `Registry`/`Lister`。这些命令要么依赖本地时序，要么不适合远程语义。
+
+`monitor` 循环是 run/attach 的核心：它启动 RTT poller、串口转发和半主机处理器，在 `RunLoop` 里等待 halt/退出/取消，再把事件发给前端。这样“运行目标 + 收集输出 + 处理半主机”被统一在一个循环里，而不是三个独立线程各做各的。
+
+#### 2.4 crate 地图与依赖关系
+
+把 workspace 的依赖方向画出来，可以看到一个清晰的“核心在下、工具在上”的结构：
+
+```mermaid
+flowchart LR
+    TGT[probe-rs-target]
+    CORE[probe-rs]
+    DBG[probe-rs-debug]
+    TOOLS[probe-rs-tools]
+    ESP[probe-rs-espressif]
+    LINUX[probe-rs-linux]
+    ZEPHYR[probe-rs-zephyr]
+    MI[probe-rs-mi]
+    RPC[probe-rs-rpc]
+    RPCC[probe-rs-rpc-client]
+    SMOKE[smoke-tester]
+    TG[target-gen]
+    XT[xtask]
+
+    CORE --> TGT
+    DBG --> CORE
+    ESP --> CORE
+    LINUX --> CORE
+    TOOLS --> CORE
+    TOOLS --> DBG
+    TOOLS --> ESP
+    TOOLS --> ZEPHYR
+    TOOLS --> MI
+    TOOLS --> RPC
+    TOOLS --> RPCC
+    TOOLS -.->|仅 Linux| LINUX
+    RPCC --> RPC
+    SMOKE --> CORE
+    SMOKE --> ESP
+    TG --> CORE
+    TG --> ESP
+    TG --> TGT
+```
+
+对应的职责与依赖：
+
+| crate | 依赖方向 | 职责 |
+| --- | --- | --- |
+| `probe-rs-target` | 无核心依赖 | 目标 YAML schema、序列化、构建期 bincode |
+| `probe-rs` | → `probe-rs-target` | 探针、架构、会话、烧录、RTT、半主机 |
+| `probe-rs-debug` | → `probe-rs`、`probe-rs-target` | DWARF、栈展开、变量、异常处理、单步 |
+| `probe-rs-tools` | → 核心、debug、target、espressif、zephyr、mi、rpc、rpc-client；Linux 加 linux | CLI、DAP、GDB、`serve`、RTT UI |
+| `probe-rs-espressif` | → `probe-rs`、`probe-rs-target` | ESP USB-JTAG、镜像格式、芯片序列 |
+| `probe-rs-linux` | → `probe-rs` | Linux gpiod/spidev 探针 |
+| `probe-rs-zephyr` | 独立 | Zephyr 字典日志解码 |
+| `probe-rs-mi` | 独立 | 机器接口 schema |
+| `probe-rs-rpc` | 独立 | RPC 线协议、transport |
+| `probe-rs-rpc-client` | → `probe-rs-rpc` | RPC 客户端、schema 校验、SSH/上传缓存 |
+| `smoke-tester` | → 核心、espressif | 硬件在环测试 |
+| `target-gen` | → 核心、espressif、target | CMSIS-Pack → YAML |
+| `xtask` | 独立 | 发布、changelog、DAP schema 生成 |
+
+几个值得注意的依赖事实：
+
+- **没有循环依赖**：`probe-rs-target` 是最底层；`probe-rs` 依赖它；`probe-rs-debug` 依赖 `probe-rs`；`probe-rs-tools` 是组合根。
+- **`probe-rs-zephyr`、`probe-rs-mi`、`probe-rs-rpc` 不依赖核心库**：它们可以被独立复用，也避免了“为了解码日志而引入整个调试库”。
+- **`probe-rs-tools` 通过 `default-features = false` 控制核心库的 feature**：它只启用 `builtin-targets`、`builtin-formats`、`coredump`，而 CMSIS-DAP v1 由 tools 自己的 feature 决定。这种“组合根决定能力”的方式，是 feature 设计的关键。
+- **`probe-rs-linux` 是 target-specific 依赖**：只在 Linux 上编译并注册。
+
+#### 2.5 Feature flags 与可裁剪性
+
+probe-rs 的 feature 不是“越多越好”，而是把可选能力拆成可裁剪的块。核心库的默认 feature 是：
+
+```toml
+default = [
+    "builtin-targets",
+    "cmsisdap_v1",
+    "hidapi-basic-udev",
+    "builtin-formats",
+    "coredump",
+]
+```
+
+| feature | 作用 | 关闭后的影响 |
+| --- | --- | --- |
+| `builtin-targets` | 把 `targets/*.yaml` 编译成 bincode 并内嵌 | 没有内置目标，必须自己提供 `Registry`/YAML |
+| `cmsisdap_v1` | 启用 CMSIS-DAP v1（HID）支持 | 只能走 CMSIS-DAP v2（USB bulk）等路径 |
+| `hidapi-basic-udev` | 为 hidapi 选择 Linux 后端 | Linux 上 CMSIS-DAP v1 的 HID 后端需要自行选择 |
+| `builtin-formats` | 启用 ELF/BIN/IHEX/UF2 镜像加载 | 只能使用调用方自行实现的 `ImageLoader` |
+| `coredump` | 启用 core dump 解析/生成 | 不能用 `CoreDump` 相关 API |
+| `test` | 启用 fake probe 等测试辅助 | 集成测试不能使用 `FakeProbe` |
+| `flate2` | 单独启用 `flate2` 依赖（`builtin-formats` 已包含） | 一般不需要单独开启 |
+
+`probe-rs-tools` 的 feature 更少：
+
+```toml
+default = ["remote", "cmsisdap_v1"]
+```
+
+| feature | 作用 |
+| --- | --- |
+| `remote` | 启用 `axum`、RPC 远程 transport、SSH/WebSocket 客户端；关闭后 `serve` 和 `--host` 不可用 |
+| `cmsisdap_v1` | 转发到核心库的 `cmsisdap_v1`，并启用 `hidapi-basic-udev` |
+
+这种设计让库使用者可以按需裁剪：
+
+- 只做 Flash 的产线工具：可以关掉 `coredump`、`cmsisdap_v1`，只保留 `builtin-targets` + `builtin-formats`；
+- 自带目标数据库的产品：可以关掉 `builtin-targets`，用自己的 `Registry`；
+- 不做远程调试的 CLI：可以关掉 `remote`，减少依赖和攻击面。
+
+##### 2.5.1 目标数据的构建期流水线
+
+`builtin-targets` 的背后是一条完整的构建期流水线：
+
+1. `probe-rs/build.rs` 监听 `targets/` 和 `PROBE_RS_TARGETS_DIR`；
+2. 调用 `probe_rs_target::process_targets()`，把目录下的 YAML 解析成 `ChipFamily`；
+3. 用 bincode 序列化到 `OUT_DIR/targets.bincode`，并反序列化校验一遍；
+4. `registry.rs` 用 `include_bytes!(concat!(env!("OUT_DIR"), "/targets.bincode"))` 把它编进二进制；
+5. 首次使用时，`Registry::from_builtin_families()` 解码并克隆到 `Registry`。
+
+这条流水线的好处是：**运行时没有 YAML 解析开销，也不依赖外部文件**。代价是：更新目标需要重新编译，或者通过 `PROBE_RS_TARGETS_DIR` 在构建时追加；运行时自定义目标则要走 `Registry::add_target_family_from_yaml`。
+
+#### 2.6 插件机制
+
+probe-rs 的“插件”不是动态库加载，而是**编译期链接 + 启动时注册**。核心结构是：
+
+```rust
+pub struct Plugin<'p> {
+    pub vendors: &'p [&'static dyn Vendor],
+    pub image_formats: &'p [&'static dyn ImageFormat],
+    pub targets: &'p [ChipFamily],
+    pub probe_drivers: &'p [&'static dyn ProbeFactory],
+}
+
+pub fn register_plugin(plugin: Plugin<'_>) {
+    for vendor in plugin.vendors {
+        crate::vendor::register_vendor(*vendor);
+    }
+    for image_format in plugin.image_formats {
+        crate::flashing::register_image_format(*image_format);
+    }
+    for target in plugin.targets {
+        crate::config::registry::add_builtin_target(target.clone());
+    }
+    for probe_driver in plugin.probe_drivers {
+        crate::probe::register_probe_factory(*probe_driver);
+    }
+}
+```
+
+它注册四类东西：
+
+| 注册项 | 全局容器 | 用途 |
+| --- | --- | --- |
+| `Vendor` | `vendor` 模块的全局表 | 芯片自动识别 |
+| `ImageFormat` | `flashing` 的全局表 | 自定义镜像格式（如 ESP IDF） |
+| `ChipFamily` | `BUILTIN_TARGETS` | 追加目标 |
+| `ProbeFactory` | `DRIVERS` | 追加探针驱动 |
+
+启动时的注册顺序很直观：
+
+```rust
+probe_rs_espressif::register_plugin();
+#[cfg(target_os = "linux")]
+probe_rs_linux::register_plugin();
+```
+
+`probe-rs-espressif` 是完整的插件示例：它注册 Espressif 厂商检测、IDF 镜像格式、ESP 目标，以及 USB-JTAG 探针驱动。`probe-rs-linux` 更轻量：只注册 `LinuxGpiodFactory` 和 `LinuxSpidevSwdFactory` 两个探针工厂。
+
+需要区分“插件”和“独立库”：
+
+- `probe-rs-zephyr` 不是插件，它是被 tools 调用的日志解码库；
+- `probe-rs-meta` 不是插件，它只负责往 ELF 里写元数据；
+- `probe-rs-mi` 不是插件，它只是机器接口的 schema。
+
+插件机制的优点：
+
+- 核心库不需要知道 ESP、Linux 等特定实现；
+- 新厂商支持可以独立成 crate，按需启用；
+- 注册表是全局的，使用方不需要层层传递工厂列表。
+
+代价也很明显：
+
+- 全局可变状态，注册顺序和测试隔离需要小心；
+- 不是动态加载，插件必须在编译期链接；
+- 多个插件注册同名目标/探针时，冲突可能要到运行时才暴露。
+
+#### 2.7 本章小结
+
+- probe-rs 的静态结构是六层：前端、会话服务、目标抽象、架构调试、探针驱动、硬件传输；核心库通过 `Session`/`Core` 把下层差异收敛成统一 API。
+- 五个核心抽象各有明确的生命周期：`Probe` 被 `attach` 消费，`Session` 长期持有，`Core` 是短借用，`MemoryInterface` 提供统一内存访问，`Target/Registry` 提供静态描述与查找。
+- 三条主数据流分别是 attach、flash、run/debug；它们都汇聚到 `Session`/`Core`，但入口和状态管理不同。
+- 前端主路径统一走 RPC：本地进程内 server、远程 `serve`、DAP 的 `RpcBackend`、GDB 的 `SessionInterface` 都复用同一套 handler；少数本地命令是例外。
+- 目标数据在构建期压成 bincode，插件在启动时注册；两者共同决定“支持哪些芯片、哪些探针”，也是 probe-rs 可裁剪性和可扩展性的基础。
+
+这些设计选择也带来了对应的成本：RPC 增加了本地调用链和序列化开销；全局插件状态降低了隔离性；构建期内嵌目标意味着更新目标要重新编译；`Core` 的短生命周期要求调用方频繁借用 `Session`。这些取舍会在后续章节的具体机制中反复出现。
 
 ## 第二部分 核心机制
 
