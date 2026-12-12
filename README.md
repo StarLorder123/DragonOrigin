@@ -1,43 +1,184 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、前端、编辑器与 IDE、编译与调试、计算机基础、人工智能、后端架构等方向的学习内容。共 57 篇笔记，按「领域 → 小类」两级目录组织，完整分类见 [索引](索引.md)。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **57 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
 ```
 DragonOrigin/
-├── 01-编程语言/            # JavaScript与TypeScript、Rust、Go、Python与数据分析、Dart、C语言
-├── 02-前端开发/            # 前端框架、构建工具
-├── 03-编辑器与IDE/         # VSCode、桌面应用、调试器（Arm/、RISC-V/）
-├── 04-编译与工具链/         # 编译原理、LLVM
-├── 05-计算机基础与系统/      # 操作系统、计算机网络、Linux与运维、网络安全
-├── 06-人工智能与数据/       # 人工智能与机器学习、数据库与数据仓库
-├── 07-后端与工程/          # 后端架构与高并发、软件工程
-├── assets/                # 图片，按笔记名分目录
-├── 索引.md                 # 全部笔记的分类索引
-├── README.md              # 项目说明
-└── CHANGELOG.md           # 变更记录
+├── 01-programming-languages/    # 编程语言：C、Dart、Go、JavaScript/TypeScript、Python、Rust
+├── 02-application-development/  # 应用开发：前端框架、构建工具、后端架构、软件工程
+├── 03-toolchain-debuggers/      # 工具链与调试器：VSCode、桌面应用、调试器、编译原理、LLVM
+├── 04-computer-systems/         # 计算机基础与系统：操作系统、网络、Linux/运维、安全
+├── 05-ai-and-data/              # 人工智能与数据：机器学习、数据库与数据仓库
+├── assets/                      # 图片，按笔记名分目录
+├── AGENTS.md                    # 面向 AI 助手的维护指南
+├── README.md                    # 项目说明与笔记索引（本文件）
+└── CHANGELOG.md                 # 变更记录
 ```
 
 ## 内容主题
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
-- **前端与构建**：React、Vue、Webpack、gulp
-- **编辑器与 IDE**：VSCode 源码解析、Electron、Markdown 编辑器、Web Shell、调试器（JTAG 基础、Arm 与 RISC-V 外部调试、Armv7-M 指令集、Trace（ITM/DWT/SWO/ETM）与 ETM 事件映射、嵌入式 IDE 可观测性、LLDB、Codelldb、TeleDAP 的 MCP-DAP 桥接、probe-rs 平台解析）
-- **编译与工具链**：编译原理、LLVM 架构、核心优化 Pass、Clang/LLD/MLIR 等子项目与代码验证
+- **应用开发**：React、Vue、Webpack、gulp、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式
+- **工具链与调试器**：VSCode 源码解析、Electron、Markdown 编辑器、Web Shell、调试器（JTAG、Arm 与 RISC-V 外部调试、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
-- **后端与工程**：高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式
+
+## 笔记索引
+
+> 共 57 篇，按 5 个领域、21 个小类组织；各小类内按由浅入深排列。
+
+### 编程语言
+
+_语言基础、运行时与工程实践_
+
+#### JavaScript 与 TypeScript
+
+- [JavaScript V8引擎](01-programming-languages/javascript-typescript/javascript-v8-engine.md) — 引擎结构、JIT、隐藏类与垃圾回收
+- [JavaScript Proxy解析](01-programming-languages/javascript-typescript/javascript-proxy.md) — Proxy 语法、陷阱函数与应用场景
+- [原型和原型链](01-programming-languages/javascript-typescript/prototype-and-prototype-chain.md) — 原型、构造函数与属性查找
+- [Nodejs事件循环机制](01-programming-languages/javascript-typescript/nodejs-event-loop.md) — 六个阶段与宏任务/微任务
+- [TypeScript基础知识](01-programming-languages/javascript-typescript/typescript-basics.md) — 类型系统与基础语法
+- [InversifyJS](01-programming-languages/javascript-typescript/inversifyjs.md) — IoC/依赖注入与容器使用
+
+#### Rust
+
+- [Rust基础](01-programming-languages/rust/rust-basics.md) — 环境搭建、变量绑定与所有权
+- [Rust进阶](01-programming-languages/rust/rust-advanced.md) — 多线程 Web 服务器、线程池与文件检索
+- [RustExample](01-programming-languages/rust/rust-examples.md) — 语言特性综合示例
+
+#### Go
+
+- [Go基础知识](01-programming-languages/go/go-basics.md) — 环境搭建、基础语法、结构体、接口与错误处理
+- [Go进阶知识](01-programming-languages/go/go-advanced.md) — GORM、Gin、Redis/MongoDB 与单元测试
+- [Go实践案例](01-programming-languages/go/go-practice.md) — Gin + GORM 分层 Todo 应用实践
+- [Go进阶实现框架](01-programming-languages/go/go-framework-implementation.md) — 手写 Web、缓存、ORM 与 RPC 框架
+
+#### Python 与数据分析
+
+- [Python基础](01-programming-languages/python-data-analysis/python-basics.md) — 数据类型、函数、面向对象、文件与异常
+- [Python爬虫](01-programming-languages/python-data-analysis/python-web-scraping.md) — BeautifulSoup、Selenium、反爬与实战
+- [OpenCV学习](01-programming-languages/python-data-analysis/opencv.md) — 图像处理、轮廓、直方图与视频
+
+#### Dart
+
+- [Dart编程语言](01-programming-languages/dart/dart-programming-language.md) — 环境搭建、类型推断、空安全与异步编程
+
+#### C 语言
+
+- [C语言经典用例](01-programming-languages/c/c-classic-examples.md) — 18 个入门经典程序
+
+### 应用开发
+
+_前端、后端、高并发架构与软件工程_
+
+#### 前端框架
+
+- [React基础](02-application-development/frontend-frameworks/react-basics.md) — 虚拟 DOM、Diff 算法、JSX 与生命周期
+- [VUE基础](02-application-development/frontend-frameworks/vue-basics.md) — 指令、生命周期、计算属性与表单绑定
+
+#### 构建工具
+
+- [Webpack基础](02-application-development/build-tools/webpack-basics.md) — 配置、插件、loader 与开发服务器
+- [gulp构建工具](02-application-development/build-tools/gulp.md) — Vinyl、任务、globs 与 VSCode 打包
+
+#### 后端架构
+
+- [高并发&高可用&高性能](02-application-development/backend-architecture/high-concurrency-availability-performance.md) — BIO/NIO/AIO、RPC 与文件实时同步实践
+- [RPC协议](02-application-development/backend-architecture/rpc-protocol.md) — 远程过程调用流程、Protobuf 与 gRPC
+- [SSE](02-application-development/backend-architecture/sse.md) — 服务端推送、SSE 与 WebSocket 对比
+
+#### 软件工程
+
+- [软件设计原则](02-application-development/software-engineering/software-design-principles.md) — 六大面向对象设计原则
+- [软件设计模式](02-application-development/software-engineering/software-design-patterns.md) — 创建型、结构型与行为型模式
+
+### 工具链与调试器
+
+_VSCode 源码、Electron、调试器、编译原理与 LLVM 工具链_
+
+#### VSCode
+
+- [VSCode解析](03-toolchain-debuggers/vscode/vscode-internals.md) — 架构、IPC、插件机制、LSP/DAP 与源码解析
+- [VSCode调试配置](03-toolchain-debuggers/vscode/vscode-debugging-configuration.md) — launch.json 与多语言调试配置
+
+#### 桌面应用
+
+- [Electron基础](03-toolchain-debuggers/desktop-apps/electron-basics.md) — 进程模型、上下文隔离与 IPC
+- [MarkDown编辑器](03-toolchain-debuggers/desktop-apps/markdown-editor.md) — Markdown 语法与 marked 解析器
+- [Web Shell的设计与实现](03-toolchain-debuggers/desktop-apps/web-shell.md) — 双进程架构、xterm.js 与 ssh2
+
+#### 调试器
+
+- [Codelldb解析](03-toolchain-debuggers/debuggers/codelldb.md) — DAP 适配器架构与启动流程：模块划分、反向连接与 `Auth-Token` 认证、Tokio 与原生线程的混合模型、有界通道与背压
+- [LLDB解析](03-toolchain-debuggers/debuggers/lldb.md) — 调试器架构、核心类层次，栈展开/断点/DWARF 解析/表达式求值等算法与插件系统；可作《嵌入式IDE可观测性》第 5 章的引擎实现对照
+- [嵌入式IDE可观测性](03-toolchain-debuggers/debuggers/embedded-ide-observability.md) — 六章总纲：硬件抽象层（DP/AP、RISC-V DTM、CMSIS-DAP）、OpenOCD 复位与烧录、断点与观察点、RSP/MI/DAP、ELF/DWARF 与栈回溯、异步打断，末章展望 AI 辅助调试；文末「相关文档」串连同目录另六篇
+- [JTAG调试基础](03-toolchain-debuggers/debuggers/jtag-debugging-basics.md) — TAP 16 状态机、IR/DR 扫描与 IDCODE、多器件扫描链，以及从 IDCODE 到读 R0 的链路分层；补《嵌入式IDE可观测性》第 1 章之下的物理层
+- [Arm外部调试](03-toolchain-debuggers/debuggers/arm/arm-external-debugging.md) — ADIv5 的 DP/AP 分层寻址与 PPB 地址图、JTAG-DP 与 SW-DP 的请求/响应流水线差异、MEM-AP 的 `CSW`/`TAR`/`DRW` 总线访问，以及 `DHCSR`/`DCRSR`/`DFSR`/`DEMCR` 的位约束、FPB/DWT/`BKPT` 的实现分工与 `DBGEN`/`NIDEN` 授权链；末节与 RISC-V 逐项对照
+- [Armv7-M Trace解析](03-toolchain-debuggers/debuggers/arm/armv7-m-trace.md) — ITM/DWT/ETM 的观测对象与合流优先级、D4 包格式（同步/溢出/LTS/GTS/页号/源包）与可运行解码器、`TRCENA`/`CYCCNTENA`/`ACPR` 配置、SWO/并行口/ETB 采集，以及 ETM 的压缩、事件资源、版本差异与选型排障
+- [Armv7-M 指令集解析](03-toolchain-debuggers/debuggers/arm/armv7-m-instruction-set.md) — 按 DDI 0403E.e 的 A4–A7 整理：16/32 位编码体系、Thumb-2 与 IT 块、立即数与对齐限制，以及 263 条指令的 12 类清单（位宽/扩展/异常/页码）和汇编、反汇编视角
+- [Armv7-M ETM 事件与指令](03-toolchain-debuggers/debuggers/arm/armv7-m-etm-events-and-instructions.md) — ETM 六类事件资源与 trigger/filter 的区别、指令→事件总表（地址/数据/异常）、DWT `CMPMATCH` 桥，以及函数级 trace、变量写追踪、崩溃现场等六个可落地用法
+- [RISC-V外部调试](03-toolchain-debuggers/debuggers/risc-v/risc-v-external-debugging.md) — JTAG/DMI/hart 三层地址、两次 DR 扫描取一笔 DMI 读、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 的访存发起方式，以及从擦除到校验的 Flash 烧录路径
+- [probe-rs解析](03-toolchain-debuggers/debuggers/probe-rs.md) — 五部分 16 章，第 1 章已展开为正文：Probe/Session/Core/MemoryInterface 抽象与 attach/flash/run 三条数据流、SWD/JTAG/cJTAG 与批量事务、Arm/RISC-V/Xtensa 调试序列与 target 注册表、CMSIS-Pack 烧录、RTT 与半主机、DAP/GDB server 与 DWARF、ITM/SWO 与 profile、CLI/RPC 远程与厂商插件，末章与 OpenOCD 对比选型
+- [TeleDAP解析](03-toolchain-debuggers/debuggers/teledap.md) — MCP↔DAP 有状态桥接：按协议/领域/桥接/入口四层切分与 14 个设计取舍，四种传输、30 个状态门控工具与一次上下文快照，以及 221 个测试函数的金字塔、环境探针、契约测试与 5 个协议边界 Bug 复盘
+
+#### 编译原理
+
+- [编译原理](03-toolchain-debuggers/compiler-theory/compiler-theory.md) — 文法、词法/语法分析、属性文法与中间代码
+
+#### LLVM
+
+- [LLVM详解](03-toolchain-debuggers/llvm/llvm-in-depth.md) — 前端/优化器/后端架构与编译流程
+- [LLVM编译器分析](03-toolchain-debuggers/llvm/llvm-compiler-analysis.md) — 编译流程、LLVM IR、Pass 管理与 11 个优化 Pass，汇编/MC 层、TableGen、DWARF 5 调试，Clang/LLD/MLIR 等子项目、代码验证与参考资料
+
+### 计算机基础与系统
+
+_操作系统、网络、Linux/容器与安全_
+
+#### 操作系统
+
+- [操作系统](04-computer-systems/operating-systems/operating-systems.md) — 启动流程、实模式/保护模式、内存与文件系统
+
+#### 计算机网络
+
+- [计算机网络](04-computer-systems/computer-networks/computer-networks.md) — OSI/TCP-IP、TCP/HTTP/HTTPS、CDN 与协议栈
+
+#### Linux 与运维
+
+- [Linux基础](04-computer-systems/linux-ops/linux-basics.md) — 安装、命令、权限、磁盘、软件包与网络配置
+- [Docker基本知识](04-computer-systems/linux-ops/docker-basics.md) — 容器、镜像、Dockerfile、Compose 与 Swarm
+
+#### 网络安全
+
+- [网络安全](04-computer-systems/network-security/network-security.md) — 信息收集、Google Hacking、Nmap、Wireshark 与 Burp Suite
+
+### 人工智能与数据
+
+_NLP、大模型落地与数据仓库_
+
+#### 人工智能与机器学习
+
+- [人工智能实践应用](05-ai-and-data/ai-machine-learning/ai-practice.md) — 大模型部署、RAG、微调与 Agent
+- [词向量Word2Vec](05-ai-and-data/ai-machine-learning/word2vec.md) — CBOW 与 Skip-gram
+- [Transformer模型与Attention机制](05-ai-and-data/ai-machine-learning/transformer-and-attention.md) — 自注意力与多头注意力
+- [jieba与snownlp](05-ai-and-data/ai-machine-learning/jieba-and-snownlp.md) — 中文分词、关键词提取与情感分析
+- [snownlp实践与BERT模型](05-ai-and-data/ai-machine-learning/snownlp-and-bert.md) — 情感模型训练、预训练模型与微调
+
+#### 数据库与数据仓库
+
+- [数据仓库与知识发现](05-ai-and-data/databases-data-warehouse/data-warehouse-and-knowledge-discovery.md) — OLAP、数据立方体、关联规则、聚类与分类
 
 ## 使用方式
 
-1. 从 [索引](索引.md) 开始浏览，或直接进入感兴趣的分类目录
+1. 从上方「笔记索引」开始浏览，或直接进入感兴趣的分类目录
 2. 笔记之间使用相对 Markdown 链接互相引用，GitHub、VS Code、Obsidian 等均可直接跳转
 3. 图片存放在 `assets/<笔记名>/` 下，笔记内以 `../../assets/...` 引用，不依赖外部图床
 
 ## 维护
 
 - 变更记录见 [CHANGELOG.md](CHANGELOG.md)
-- 新增笔记：放入对应的「领域/小类」目录，并在 [`索引.md`](索引.md) 中登记
+- 面向 AI 助手的维护约定见 [AGENTS.md](AGENTS.md)
+- 新增笔记：放入对应的「领域/小类」目录，并在本文件「笔记索引」中登记
 - 新增图片：放入 `assets/<笔记名>/`，引用写成 `../../assets/<笔记名>/<文件名>`
 - 提交代码遵循本地 `git-commit` skill（`.claude/skills/git-commit`）
