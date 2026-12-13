@@ -749,12 +749,365 @@ probe_rs_linux::register_plugin();
 
 ### 第 3 章 探针与传输层
 
-- 3.1 内置探针驱动清单与能力矩阵
-- 3.2 SWD、JTAG、cJTAG 的抽象
-- 3.3 批量事务、队列与性能设计
-- 3.4 探针选择、USB 拓扑与 target serial
-- 3.5 插件探针：ESP USB-JTAG、Linux gpiod/spidev
-- 3.6 本章小结
+#### 3.1 探针驱动清单与能力矩阵
+
+probe-rs 的探针驱动分两类：
+
+- **内置驱动**：编译进 `probe-rs`，在 `DRIVERS` 全局表里注册，共 12 个。
+- **插件驱动**：由独立 crate 在启动时注册，目前有 ESP USB-JTAG、Linux gpiod、Linux spidev 三个。
+
+```mermaid
+flowchart LR
+    L[Lister] --> F[ProbeFactory]
+    F -->|open| D[DebugProbe]
+    P[Probe] --> D
+    D --> ARM[ARM 接口]
+    D --> RV[RISC-V 接口]
+    D --> XT[Xtensa 接口]
+    D --> SWO[SWO]
+    D --> TS[TargetSerial]
+```
+
+`ProbeFactory` 负责发现/打开探针，`DebugProbe` 负责实际通信，`Probe` 是带 `attached` 状态的薄包装。内置驱动在 `probe.rs` 的 `DRIVERS` 表里注册，顺序有讲究：例如 XDS110 必须排在 CMSIS-DAP 前面，因为 XDS110 也会被 CMSIS-DAP 的 USB 枚举看到。
+
+##### 3.1.1 能力矩阵
+
+下表按代码中实际实现的 trait/方法整理；备注中注明“经 ARM 接口”的，表示 SWO 通过 ARM 调试接口实现，而不是探针级 `SwoAccess`。
+
+| 驱动 | 传输 | 协议 | ARM | RISC-V | Xtensa | 备注 |
+| --- | --- | --- | --- | --- | --- | --- |
+| **CMSIS-DAP** | USB HID（v1）/ USB bulk（v2）/ TCP | SWD、JTAG | ✓ | ✓ | ✓ | SWO、SWJ pins、扫描链；v1 需 `cmsisdap_v1` feature |
+| **ST-Link** | USB | SWD、JTAG | ✓ | — | — | SWO、目标电压 |
+| **J-Link** | USB | SWD、JTAG、cJTAG | ✓ | ✓ | ✓ | SWO、目标电压；cJTAG（Long/Short）取决于型号/固件 |
+| **Black Magic** | USB | SWD、JTAG | ✓ | ✓ | ✓ | SWO（经 ARM 接口）、目标电压 |
+| **FTDI** | USB | JTAG | ✓ | ✓ | ✓ | UART 目标串口、bitbang、MPSSE |
+| **CH347** | USB | SWD、JTAG | ✓ | ✓（仅 JTAG） | ✓（仅 JTAG） | AP pipeline、批量传输 |
+| **Glasgow** | USB | SWD | ✓ | — | — | FPGA/bitbang，SWD only |
+| **WCH-Link** | USB | JTAG | — | ✓ | — | RISC-V 专用 |
+| **XDS110** | USB | SWD、JTAG、cJTAG | ✓ | ✓ | ✓ | cJTAG（OScan1，Long；Short 拒绝） |
+| **XVC** | TCP | JTAG | ✓ | ✓ | ✓ | 无复位线、不可枚举 |
+| **TI ICDI** | USB | JTAG | ✓ | — | — | SWO（经 ARM 接口） |
+| **SiFli UART** | 串口 | SWD（SiFli 专用帧） | ✓ | — | — | 仅 SiFli 芯片 |
+| **ESP USB-JTAG**（插件） | USB | JTAG | — | ✓ | ✓ | 目标串口、无复位线 |
+| **Linux gpiod**（插件） | GPIO 字符设备 | SWD | ✓ | — | — | bitbang、可选 SRST |
+| **Linux spidev**（插件） | SPI | SWD | ✓ | — | — | SWD over SPI、无复位 |
+
+几个容易误解的点：
+
+- **“支持 JTAG”不等于“支持 cJTAG”**。cJTAG 只在 J-Link 和 XDS110 上实现；J-Link 支持 Long/Short（取决于型号/固件），XDS110 只支持 Long。CMSIS-DAP、ST-Link、Black Magic、FTDI、CH347、XVC、WCH-Link、TI ICDI 都会在 `select_protocol(CJtag)` 时返回 `UnsupportedProtocol`。
+- **“支持 RISC-V”不一定支持 SWD**。WCH-Link 只走 JTAG；CH347 的 RISC-V/Xtensa 也只在 JTAG 模式下可用。
+- **FTDI 只接受 JTAG**（`select_protocol` 明确拒绝其它协议）；虽然它也实现了 `BitbangSwd`，但 SWD 不是当前主路径。
+- **SWO 有两种接入方式**：CMSIS-DAP、ST-Link、J-Link 在探针级实现 `SwoAccess`；Black Magic、TI ICDI、SiFli 则在 ARM 调试接口上实现，矩阵备注里已注明“经 ARM 接口”。
+
+##### 3.1.2 能力协商
+
+`DebugProbe` 的大量方法是**带默认实现的可选能力**：
+
+```rust
+fn has_arm_interface(&self) -> bool { false }
+fn try_get_arm_debug_interface(...) -> ... { Err(InterfaceNotAvailable { ... }) }
+
+fn has_riscv_interface(&self) -> bool { false }
+fn try_get_riscv_interface_builder(...) -> ... { Err(InterfaceNotAvailable { ... }) }
+
+fn has_xtensa_interface(&self) -> bool { false }
+fn try_get_xtensa_interface(...) -> ... { Err(InterfaceNotAvailable { ... }) }
+
+fn get_swo_interface(&self) -> Option<&dyn SwoAccess> { None }
+fn target_serial(&mut self) -> Option<Box<dyn TargetSerial>> { None }
+```
+
+这种设计让驱动只实现自己支持的部分，上层通过 `has_*` 先问、再取。取不到时有两种错误：
+
+- `DebugProbeError::UnsupportedProtocol(protocol)`：探针不支持这个线协议；
+- `DebugProbeError::InterfaceNotAvailable { interface_name }`：探针不支持这个架构接口。
+
+`Probe::try_into_arm_debug_interface` 还有一个重要降级：如果驱动没有原生 ARM 接口，但能提供 `SwdProbe`，就用 `ArmCommunicationInterface::create_swd` 在通用 SWD 批量层上构造 ARM 接口。这样新驱动只要实现 SWD 批量，就能先跑通 ARM 调试，不必一次性实现完整 ARM 接口。
+
+#### 3.2 SWD、JTAG、cJTAG 的抽象
+
+`WireProtocol` 只有三个值：
+
+```rust
+pub enum WireProtocol {
+    Swd,
+    Jtag,
+    CJtag(CjtagActivation),
+}
+```
+
+`CjtagActivation` 分 `Long` 和 `Short`，对应 IEEE 1149.7 的两种 OScan1 激活序列。字符串形式支持 `swd`、`jtag`、`cjtag`、`cjtag-short`。当前驱动中，J-Link 实现 Long/Short；XDS110 只实现 Long，Short 会被拒绝。
+
+##### 3.2.1 SWD：两层协议栈
+
+SWD 分成两层：
+
+```mermaid
+flowchart TB
+    ARM[ArmCommunicationInterface] --> PORT[SwdPort]
+    PORT --> PROBE[SwdProbe]
+    PROBE -->|原生批量| HW[探针硬件]
+    PROBE -.->|blanket impl| BITBANG[BitbangSwd]
+    BITBANG --> HW
+```
+
+- **Layer 0：`SwdProbe` / `BitbangSwd`**：驱动实现“执行一批 SWD 操作”。原生探针实现 `SwdProbe::run_batch`；只能逐位翻转的探针实现 `BitbangSwd::swd_io`，由 blanket impl 把 `SwdBatch` 降级成逐位序列。
+- **Layer 1：`SwdPort`**：它拥有 ADIv5 事务规则：DP/AP 地址、RDBUFF、overrun/sticky 错误、WAIT 重试、AP block read 的流水线。`ArmCommunicationInterface` 通过 `SwdPort` 访问 DP/AP，而不是直接碰 `SwdProbe`。
+
+`SwdBatch` 的操作类型很克制：
+
+```rust
+pub enum SwdOp {
+    Transfer { port, addr, direction, data },
+    Sequence(BitSequence),
+    Idle { cycles: u32 },
+    Pins { out, select, wait },
+}
+```
+
+- `Transfer` 是一次 ADIv5 寄存器读写；
+- `Sequence` 是输出-only 的 SWJ 序列，用于线复位、SWD→JTAG 切换；
+- `Idle` 插入空闲时钟；
+- `Pins` 驱动 CMSIS-DAP 风格的 SWJ 引脚（nRESET、nTRST、TDO、TDI、SWDIO/TMS、SWCLK/TCK）。
+
+`SwdPort` 会在执行前展开 batch：补 idle、补 RDBUFF、决定是否加 overrun 检测；执行后把结果重映射回逻辑句柄。遇到 WAIT 时，它会清 overrun/sticky，并按指数退避增加 idle 后重试。原生探针如果自己处理 WAIT（`handles_wait`）或自己处理 AP 流水线（`handles_ap_pipeline`），`SwdPort` 就不再代劳。
+
+##### 3.2.2 JTAG：扫描链 + TAP 状态
+
+JTAG 也分两层：
+
+```mermaid
+flowchart TB
+    ARM[ARM / RISC-V / Xtensa] --> CHAIN[JtagChain]
+    CHAIN --> PROBE[JtagProbe]
+    PROBE -->|原生批量| HW[探针硬件]
+    PROBE -.->|blanket impl| BITBANG[BitbangJtag]
+    BITBANG --> HW
+```
+
+- **Layer 0：`JtagProbe` / `BitbangJtag`**：`JtagProbe::run_batch` 执行 `JtagBatch`；`BitbangJtag` 提供逐位 `shift`/`flush`/`captured`，由 blanket impl 负责 TAP 状态跟踪。
+- **扫描链层：`JtagChain`**：它负责测量/校验扫描链、计算 `ChainParams`（`irpre`、`irpost`、`drpre`、`drpost`、`irlen`），并在多 TAP 链里选择目标 TAP。`JtagChainState` 会缓存扫描链、IDCODE、当前 TAP 状态和已加载的 IR，避免每次操作都重新扫描。
+
+`JtagBatch` 的操作类型同样很少：
+
+```rust
+pub enum JtagOp {
+    EnterState(TapState),
+    Exchange { data: BitSequence, capture: bool },
+    ClockTck { count: u32 },
+}
+```
+
+`TapState::path_to` 是一张完整的 TAP 状态迁移表，驱动必须按这张表走，不能从 TMS 位序列里“猜”意图。批量层还允许两个优化：调用方丢弃的捕获结果可以跳过 capture；一次 `Exchange` 的最后一位可以合并进后面的 `EnterState`。
+
+##### 3.2.3 cJTAG
+
+cJTAG 是 IEEE 1149.7 的两线 JTAG（TMSC/TCKC），对目标来说仍然是 JTAG，只是探针负责把 JTAG 操作翻译成 OScan1 序列。
+
+- **J-Link**：`probe-rs/src/probe/jlink/cjtag.rs` 实现 `CJtag`，通过 `CJtagConfig` 命令配置；根据 `CjtagActivation` 选择 Long 或 Short 的 OAC/CP 序列。
+- **XDS110**：`probe-rs/src/probe/xds110/cjtag.rs` 实现 OScan1 Long 激活；Short 会返回 `UnsupportedProtocol`。
+
+其它探针会在 `select_protocol` 直接拒绝 cJTAG。cJTAG 的复杂点在“激活序列”和“探针固件支持”，不在上层协议；所以它被完全关在驱动内部。
+
+##### 3.2.4 SWJ 序列与引脚
+
+在 ARM 目标上，SWD 和 JTAG 共用 SWJ-DP 引脚。如果上一次会话把探针留在 SWD 模式，JTAG 的 TAP 可能不在 TDO 上；因此 `Probe::attach_to_unspecified` 会先尝试发 SWD→JTAG 切换序列：
+
+```rust
+wire.swj_sequence(&BitSequence::from_u64(51, (1 << 51) - 1))?; // 线复位
+wire.swj_sequence(&BitSequence::from_u64(16, 0xE73C))?;
+wire.swj_sequence(&BitSequence::from_u64(6, 0x3F))?;
+```
+
+这段逻辑在 `switch_swd_to_jtag` 里，通过 `DebugPortWire` 抽象发送，因此不依赖具体探针。`DebugPortWire` 还提供 `jtag_sequence`、`configure_jtag`、`swj_pins`、`target_reset*`，是“attach 序列”和“具体探针”之间的薄适配层。
+
+#### 3.3 批量事务、队列与性能设计
+
+probe-rs 的性能关键不是“某个探针特别快”，而是**把多次小操作合并成一次探针往返**。
+
+##### 3.3.1 Batch 与延迟结果
+
+`Batch<Op, E>` 是通用的批处理容器：
+
+- 操作先被追加到 batch；
+- 读操作返回 `Handle<T>`，而不是立刻读值；
+- 批量执行后，用 `Results` 把结果按 `Handle` 取回；
+- 执行失败时，`BatchExecutionError` 保留“失败前已经成功的结果”和失败操作的下标；
+- `consume`/`rewind` 支持部分重试：WAIT 之后跳过已成功的操作，或回退重新执行。
+
+对上层来说，代码仍然像“读一个值、写一个值”，但实际 USB/JTAG 往返次数大幅减少。
+
+##### 3.3.2 SWD 的展开与重试
+
+`SwdPort::run` 会把逻辑 batch 展开成物理 batch：
+
+- 根据 `SwdSettings` 插入 idle 周期；
+- 对 AP 读补 RDBUFF；
+- 对 block read 做流水线：先发多个 AP 读，再用 RDBUFF 收尾；
+- 对 WAIT 响应做指数退避重试，直到 `num_retries_after_wait`；
+- 对 FAULT 响应清 overrun/sticky 后返回错误。
+
+如果探针自己处理 WAIT（`handles_wait`），`SwdPort` 不再重试；如果探针自己处理 AP 流水线（`handles_ap_pipeline`），`SwdPort` 不再补 RDBUFF 和 idle。这让“聪明”的探针（如 CH347、部分 CMSIS-DAP 固件）可以发挥自己的能力，而简单探针仍能正确工作。
+
+##### 3.3.3 JTAG 的批处理与缓存
+
+JTAG 的性能杠杆主要是：
+
+- **TAP 状态批量迁移**：把 `EnterState`、`Exchange`、`ClockTck` 合并成一个 batch，减少每次状态切换的往返；
+- **扫描链缓存**：`JtagChainState` 缓存扫描链和 IDCODE，`select` 只计算 padding，不重复扫描；
+- **IR 缓存**：`loaded_ir` 记录当前 IR 和 TAP 状态，避免重复加载相同的 IR；
+- **跳过无用捕获**：调用方丢弃的 `Handle` 不要求探针捕获 TDO；
+- **位合并**：最后一个 `Exchange` 位可以并入后续 `EnterState`，少一个时钟边界。
+
+##### 3.3.4 探针相关的加速
+
+| 探针 | 加速点 |
+| --- | --- |
+| CMSIS-DAP v2 | USB bulk、可配置 packet size/count，支持批量传输 |
+| CMSIS-DAP v1 | HID 报文较小，通常比 v2 慢 |
+| J-Link | 固件原生批量、较高速率、cJTAG 支持 |
+| CH347 | `handles_ap_pipeline`、高速 USB 批量 |
+| FTDI | MPSSE 硬件 SPI/JTAG 时序 |
+| XVC | 受网络 RTT 影响，适合远程/FPGA 场景 |
+| Linux gpiod/spidev | 受内核调度和总线速率限制，适合低成本/无探针场景 |
+
+实际吞吐取决于探针、USB 拓扑、SWD/JTAG 时钟、目标等待状态和访问模式。probe-rs 提供 `probe-rs benchmark` 用于测量，而不是给出固定数字。
+
+#### 3.4 探针选择、USB 拓扑与 target serial
+
+##### 3.4.1 选择器
+
+`DebugProbeSelector` 支持两类地址：
+
+| 形式 | 含义 |
+| --- | --- |
+| `VID:PID` | 按 USB VID/PID 选择 |
+| `VID:PID-INTERFACE` | 指定 USB 接口号（复合设备） |
+| `VID:PID:SERIAL` | 指定序列号 |
+| `VID:PID-INTERFACE:SERIAL` | 同时指定接口和序列号 |
+| `usb://...` | 显式 USB scheme |
+| `tcp://DRIVER@ADDRESS` | 按驱动名 + TCP 地址选择 |
+| `0:0:...` | 合成探针（Linux GPIO/SPI、CMSIS-DAP TCP、XVC） |
+
+常见例子：
+
+```bash
+probe-rs list
+probe-rs info --probe 0483:3748
+probe-rs info --probe 0483:3748:ABC123
+probe-rs info --probe 0483:3748-1
+probe-rs info --probe 0000:0001:192.168.1.50:4441   # CMSIS-DAP TCP
+probe-rs info --probe 0000:0000:192.168.1.123:2542  # XVC
+probe-rs info --probe 0:0:gpiochip1,swclk=26,swdio=25,srst=38
+probe-rs info --probe 0:0:/dev/spidev0.0
+```
+
+CMSIS-DAP TCP 使用占位 VID/PID `0000:0001`，地址放在“序列号”部分；XVC 使用 `0000:0000`，默认端口 2542；CMSIS-DAP TCP 默认端口 4441。两者都无法像 USB 设备那样自动枚举，必须显式选择。
+
+##### 3.4.2 Lister 与 USB 拓扑
+
+`AllProbesLister` 遍历 `DRIVERS`，把每个工厂的 `list_probes_filtered` 结果合并，然后做两件事：
+
+1. **按设备分组**：同一个物理设备的多个接口（例如 CMSIS-DAP v1 HID 和 v2 bulk）会被排在一起；
+2. **决定默认探针**：只有所有条目都属于同一设备时，`default_probe_index` 才返回第一个；否则要求用户显式选择。
+
+这解决了一个常见问题：一个复合设备可能被多个驱动/多个接口列出，直接取第一个可能选错接口。`usb_location`（bus + device address）用于区分“同 VID/PID、无序列号”的多个相同探针；它不进入选择器字符串，只在枚举时使用。
+
+Linux 上还会检查 USB 设备节点的读写权限：`usb_probe_accessibility` 用 `access(2)` 检查 `/dev/bus/usb/...`，权限不足时仍列出探针，但标记为 `PermissionDenied`，而不是简单地说“找不到”。这对 udev 规则排查很有用。
+
+##### 3.4.3 每探针配置
+
+`probe-rs-tools` 的 `ConfiguredLister` 在 `AllProbesLister` 外面包了一层 `ProbeConfigs`，按选择器匹配每探针配置：
+
+```toml
+[probes."0403:6010-1"]
+speed = 4000
+protocol = "swd"
+reset_line_connected = true
+
+[probes."0403:6010".driver]
+type = "ftdi"
+uart = "b"
+uart_reset = "esp"
+
+[probes."1a86:55dd".driver]
+type = "ch347"
+reset_pin = "trst"
+```
+
+配置项包括速度、协议、复位线是否连接、驱动专属配置（FTDI/CH347）和 target serial 设置。命令行显式参数优先于配置，配置优先于环境变量/默认值。
+
+##### 3.4.4 target serial
+
+`TargetSerial` 是“探针到目标”的串口，不是调试接口，也不是 RTT：
+
+```rust
+pub trait TargetSerial: Send + Sync + fmt::Debug {
+    fn default_settings(&self) -> SerialSettings;
+    fn open(&mut self, settings: &SerialSettings) -> Result<(), TargetSerialError>;
+    fn read(&self, buf: &mut [u8], timeout: Duration) -> Result<usize, TargetSerialError>;
+    fn discard_input(&self) -> Result<(), TargetSerialError>;
+    fn write(&self, data: &[u8]) -> Result<usize, TargetSerialError>;
+}
+```
+
+- `DebugProbe::target_serial()` 在 attach 前取端口；取到后端口独立于探针和会话，可以单独打开/关闭。
+- `HostSerialPort` 通过 VID/PID/序列号/接口过滤 USB 串口，支持 `SerialSettings`（baud、DTR、RTS）和 `discard_input`（丢弃上一次启动的残留输出）。
+- 原生提供 target serial 的驱动目前是 **FTDI**（UART 通道）和 **ESP USB-JTAG**（芯片内置 USB 串口）。
+- tools 还可以通过 `[probes...serial]` 把 target serial 替换成任意 USB 串口或 OS 串口（`usb = "VID:PID"` 或 `port = "COM7"`），或设置 `enabled = false` 关闭。
+- `probe-rs run`/`attach` 会自动打开它，并把数据并入 `TargetOutput`，与 RTT、半主机输出并列显示。
+
+#### 3.5 插件探针：ESP USB-JTAG 与 Linux
+
+##### 3.5.1 ESP USB-JTAG
+
+`probe-rs-espressif` 的 `EspUsbJtagFactory` 注册一个 USB JTAG 探针：
+
+- 只支持 JTAG，不支持 SWD；
+- 提供 RISC-V 和 Xtensa 接口，不提供 ARM；
+- `target_serial()` 返回芯片内置 USB 串口（`HostSerialPort`）；
+- 没有外部复位线，`target_reset_assert/deassert` 通过芯片内部逻辑完成；
+- 通过 `plugin::register_plugin` 与 ESP 目标、IDF 镜像格式、厂商检测一起注册。
+
+它证明了“新探针不需要改核心库”：只要实现 `DebugProbe`，以及 `BitbangJtag`/`JtagChainAccess`（或直接 `JtagProbe`），再在插件里注册即可。
+
+##### 3.5.2 Linux gpiod
+
+`LinuxGpiod` 用 Linux GPIO 字符设备 bit-bang SWD：
+
+- 选择器：`0:0:<gpiochip>,swclk=<offset>,swdio=<offset>[,srst=<offset>]`；
+- 实现 `BitbangSwd`，由 blanket impl 提供 `SwdProbe`；
+- 只支持 SWD 和 ARM；
+- `srst` 可选，没有则复位操作返回 `CommandNotSupportedByProbe`；
+- 只依赖 `gpiocdev`，不依赖 USB 探针。
+
+##### 3.5.3 Linux spidev
+
+`LinuxSpidevSwdProbe` 用 SPI 模拟 SWD：
+
+- 选择器：`0:0:/dev/spidev0.0`；
+- 通过 MOSI/MISO 短接（串联电阻）把 SPI 当作 SWDIO；
+- 实现 `SwdProbe` 的批量接口，而不是逐位 `BitbangSwd`；
+- 只支持 SWD 和 ARM，没有复位线；
+- 出于安全，`probe-rs list` 只暴露显式的 `/dev/spidev_swd*` udev 链接，不会尝试系统上所有 SPI 设备。
+
+##### 3.5.4 为什么做成插件
+
+- **依赖隔离**：`gpiocdev`、`spidev`、`espflash` 只在对应平台/厂商 crate 里，不污染核心库；
+- **条件编译**：Linux 插件只在 Linux 上注册；
+- **可裁剪**：不用 ESP/Linux 的用户不会链接这些代码；
+- **统一抽象**：插件探针和内置探针走同一套 `DebugProbe`/`ProbeFactory`，上层不需要特判。
+
+#### 3.6 本章小结
+
+- 探针层是 probe-rs 的硬件边界：`ProbeFactory` 发现/打开，`DebugProbe` 定义能力，`Probe` 管理 attached 状态。
+- SWD 和 JTAG 都采用“两层”设计：驱动只实现线级批量，`SwdPort`/`JtagChain` 负责 ADIv5、TAP、扫描链等协议规则；cJTAG 被完全封装在 J-Link/XDS110 驱动里。
+- 性能主要来自批处理：`Batch` + `Handle` 延迟结果、AP 流水线、WAIT 退避、扫描链/IR 缓存，以及探针自身的批量能力。
+- 选择器、`Lister`、USB 分组、权限检查和每探针配置共同处理“多探针、复合设备、TCP/GPIO/SPI 合成探针”的复杂性。
+- target serial 是独立链路，FTDI 和 ESP USB-JTAG 原生支持，tools 也可以替换成任意主机串口。
+- 插件探针（ESP、Linux）说明这套抽象足够开放：新增探针只需要实现 trait 并注册，不需要修改核心库。
+
+这些设计的代价是：驱动需要理解 `SwdProbe`/`JtagProbe` 的批量契约，`DebugProbe` 的可选方法较多，不同探针的能力差异最终会以 `UnsupportedProtocol`/`InterfaceNotAvailable` 的形式暴露给用户。下一章将进入架构层，看 ARM、RISC-V、Xtensa 如何在这些线级操作之上建立各自的调试接口。
 
 ### 第 4 章 架构支持与调试序列
 
