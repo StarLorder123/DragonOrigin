@@ -1111,12 +1111,306 @@ pub trait TargetSerial: Send + Sync + fmt::Debug {
 
 ### 第 4 章 架构支持与调试序列
 
-- 4.1 ARM：ADIv5/v6 DP/AP、CoreSight、Cortex-M/A/R
-- 4.2 RISC-V：DTM（JTAG、Memory-AP、WCH-Link）、CSR
-- 4.3 Xtensa：XDM、寄存器、指令解码
-- 4.4 调试序列的作用与厂商差异
-- 4.5 多架构统一的边界与代价
-- 4.6 本章小结
+#### 4.1 ARM：DP/AP、CoreSight、Cortex-M/A/R
+
+ARM 的调试访问是一条清晰的链：
+
+```mermaid
+flowchart TB
+    PROBE[探针<br/>SWD / JTAG / cJTAG] --> SWJ[SwdPort / JtagChain]
+    SWJ --> DAP[DapAccess<br/>原始 DP/AP 寄存器访问]
+    DAP --> DP[Debug Port<br/>DPv0 / DPv1 / DPv2 / DPv3]
+    DP --> AP[AP 选择<br/>APv1 编号 / APv2 地址]
+    AP --> MEM[Memory-AP<br/>CSW / TAR / DRW]
+    MEM --> RAM[目标内存 / 外设]
+    MEM --> ROM[CoreSight ROM table]
+    ROM --> COMP[SCS / DWT / ITM / TPIU / SWO / TMC / ETM / ETB]
+    ROM --> CORE[Cortex-M / Cortex-A / Cortex-R]
+```
+
+##### 4.1.1 DP：Debug Port
+
+DP 是 ARM 调试访问的入口。probe-rs 用三个层次来描述它：
+
+| 层次 | 类型 | 职责 |
+| --- | --- | --- |
+| **原始访问** | `DapAccess` | `read_raw_dp_register` / `write_raw_dp_register`，负责 bank 切换和 AP 选择 |
+| **类型化访问** | `DpAccess` + `DpRegister` | 把寄存器定义成带 `VERSION`/`ADDRESS`/`NAME` 的类型，读写自动校验 |
+| **寄存器类型** | `DPIDR`、`DPIDR1`、`CTRL/STAT`、`SELECT`、`ABORT`、`TARGETID`、`DLPIDR`、`TARGETSEL` | 提供位字段的强类型访问 |
+
+DP 地址有 `Default`（单 DP）和 `Multidrop(u32)`（SWDv2/ADIv6 的 `TARGETSEL`）两种。`DebugPortVersion` 区分：
+
+| 版本 | 对应 | 说明 |
+| --- | --- | --- |
+| `DPv0` | 极少见 | 无 DPIDR |
+| `DPv1` | 大多数 Cortex-M | 经典 ADIv5 |
+| `DPv2` | 极罕见（RP2040） | ADIv5 变体 |
+| `DPv3` | ADIv6 设备 | 引入 DPIDR1、TARGETSEL、banked DP 寄存器 |
+
+`CTRL/STAT` 是最关键的 DP 寄存器：`CDBGPWRUPREQ`/`CDBGPWRUPACK`（调试域上电）、`CDBGRSTREQ`/`CDBGRSTACK`（调试域复位）、`TRNCNT`/`MASKLANE`（pushed 操作）等。`SELECT` 负责 bank 切换和 AP 选择；`ABORT` 清除 sticky 错误。
+
+##### 4.1.2 AP：Access Port
+
+AP 是 DP 后面的“端口”，分两类：
+
+```rust
+pub enum AccessPort {
+    MemoryAp(memory_ap::MemoryAp),
+    Other(GenericAp),
+}
+```
+
+AP 地址分两个版本：
+
+- **APv1**（ADIv5）：`ApAddress::V1(u8)`，0–255 的编号，靠 `SELECT.APSEL` 选择；
+- **APv2**（ADIv6）：`ApAddress::V2(ApV2Address)`，是 DP 根内存空间里的基地址，寄存器变成内存映射。
+
+`FullyQualifiedApAddress { dp, ap }` 把“哪个 DP 的哪个 AP”编码成一个值，供整个核心库传递。
+
+`MemoryAp` 是最常用的 AP，核心寄存器是：
+
+- `CSW`：控制传输（Size、AddrInc、DeviceEn）；
+- `TAR`：目标地址（v2 另有 `TAR2`）；
+- `DRW`：数据读写窗口；
+- v2 还有 `BASE`/`BASE2`、`CFG`、`IDR`、`MBT`、`BD0–BD3`。
+
+`MemoryAp` 按 AMBA 总线细分为多个变体（`AmbaAhb3`、`AmbaAhb5`、`AmbaAhb5Hprot`、`AmbaApb2Apb3`、`AmbaApb4Apb5`、`AmbaAxi3Axi4`、`AmbaAxi5`），因为不同总线的 CSW 数据宽度位（`DataSizeSetup`）和错误行为不同。块读写由 `read_ap_register_repeated` / `write_ap_register_repeated` 完成，底层落到 SWD 的 AP block 流水线或 JTAG 的 block 传输。
+
+##### 4.1.3 `ArmDebugInterface` 与 `ArmCommunicationInterface`
+
+`ArmDebugInterface` 是 ARM 探针侧的抽象：
+
+```rust
+pub trait ArmDebugInterface: DapAccess + SwdSequence + SwoAccess + Send {
+    fn access_ports(&mut self, dp) -> Result<BTreeSet<FullyQualifiedApAddress>, ArmError>;
+    fn memory_interface(&mut self, ap) -> Result<Box<dyn ArmMemoryInterface>, ArmError>;
+    fn select_debug_port(&mut self, dp) -> Result<(), ArmError>;
+    // ...
+}
+```
+
+`ArmCommunicationInterface` 是通用实现：SWD 走 `SwdPort`，JTAG 走 `jtag/dap` 的寄存器读写函数。很多探针不直接实现 `ArmDebugInterface`，而是实现 `SwdProbe` 或 `JtagChainAccess`，由 `Probe::try_into_arm_debug_interface` 用 `ArmCommunicationInterface` 包一层。这让“新探针只要支持 SWD/JTAG 批量，就能先跑通 ARM”。
+
+`ArmMemoryInterface` 是内存侧抽象，`ADIMemoryInterface` 是它的标准实现，负责 CSW/TAR/DRW 的维护、地址对齐和块访问。
+
+##### 4.1.4 CoreSight ROM table 与组件
+
+Memory-AP 的基地址通常指向 CoreSight 系统。probe-rs 递归解析 ROM table（ARCHID `0x0af7`），识别出各类组件：
+
+| `PeripheralType` | 组件 | 作用 |
+| --- | --- | --- |
+| `Scs` | System Control Space | 内核系统控制寄存器（DHCSR、DEMCR、VTOR 等） |
+| `Dwt` | Data Watchpoint and Trace | 数据观察点、周期计数器 |
+| `Itm` | Instrumentation Trace Macrocell | ITM trace |
+| `Tpiu` | Trace Port Interface Unit | 把 trace 打包输出 |
+| `Swo` | Single Wire Output | SWO 单线输出 |
+| `Tmc` | Trace Memory Controller | trace 缓冲 |
+| `Etm` / `Etb` | Embedded Trace Macrocell / Buffer | 指令 trace |
+| `TraceFunnel` | Trace Funnel | 合并多路 trace |
+
+`get_arm_components` 递归收集这些组件；`read_chip_info_from_rom_table` 通过 JEP106 从 ROM table 读出厂商和部件号。trace sink（`Swo` / `Tpiu` / `TraceMemory`）也来自这套发现逻辑。
+
+##### 4.1.5 Cortex-M / A / R
+
+内核模型由 `CoreType` 区分：
+
+| 内核族 | `CoreType` | 实现文件 |
+| --- | --- | --- |
+| Cortex-M0/M0+/M1 | `Armv6m` | `armv6m.rs` |
+| Cortex-M3/M4/M7 | `Armv7m` / `Armv7em` | `armv7m.rs` |
+| Cortex-M23/M33 | `Armv8m` | `armv8m.rs` |
+| Cortex-A/R v7 | `Armv7a` / `Armv7r` | `armv7ar.rs` |
+| Cortex-A v8 (AArch64) | `Armv8a` | `armv8a.rs` |
+
+Cortex-M 系列共享 `cortex_m.rs` 的公共逻辑（DHCSR 状态机、DEMCR 调试使能、VTOR 向量表、断点/观察点）；A/R 系列用 `armv7ar.rs`/`armv8a.rs` 里的调试寄存器（DBGDSCR、DBGVCR、EDECR 等）。
+
+`Core::create_state` 把 `CoreType` 转成 `SpecificCoreState`（`CortexMState` 或 `CortexARState`），`CombinedCoreState::attach_arm` 再按它构造具体的 `CoreInterface` 实现。上层只看到 `Core`，不知道下面是 M0 还是 A76。
+
+#### 4.2 RISC-V：DTM、Debug Module、CSR
+
+RISC-V 的模型和 ARM 不同：调试能力集中在 Debug Module 里，传输层用 DTM 抽象。
+
+```mermaid
+flowchart TB
+    PROBE[探针<br/>JTAG / mem-AP / WCH-Link] --> DTM[DtmAccess]
+    DTM --> DMI[DMI 总线]
+    DMI --> DM[Debug Module]
+    DM --> HART[hart]
+    DM --> ABS[抽象命令 / progbuf]
+    DM --> SBA[System Bus Access]
+    ABS --> REG[寄存器 / CSR]
+    SBA --> MEM[内存]
+    DM --> TRIG[triggers]
+```
+
+##### 4.2.1 DTM：Debug Transport Module
+
+`DtmAccess` 是传输抽象：
+
+```rust
+pub trait DtmAccess {
+    fn schedule_read(&mut self, address: u64) -> Result<Handle<CommandResult>, RiscvError>;
+    fn schedule_write(&mut self, address: u64, value: u32) -> ...;
+    fn execute(&mut self) -> Result<(), RiscvError>;
+    fn read_with_timeout(&mut self, address, timeout) -> ...;
+    fn read_idcode(&mut self) -> Result<Option<u32>, DebugProbeError>;
+    // ...
+}
+```
+
+三种 DTM 实现覆盖三种物理形态：
+
+| DTM | 传输 | 典型场景 |
+| --- | --- | --- |
+| `JtagDtm` | JTAG 扫描链 | 大多数 RISC-V 芯片 |
+| `TunneledJtagDtm` | 厂商 JTAG tunnel（`RiscvJtagTunnel`） | 某些把 DMI 包在私有 IR 里的芯片 |
+| `MemApDtm` | CoreSight Memory-AP | RP2350 这类“ARM DAP 后面挂 RISC-V” |
+| `WlinkDtm` | WCH-Link 私有协议 | WCH 芯片 |
+
+`RiscvInterfaceBuilder` 负责把 DTM 组装成 `RiscvCommunicationInterface`。这个“builder + state”设计让 RISC-V 接口状态（DMI 队列、结果缓存）能在多次 attach 之间复用。
+
+##### 4.2.2 Debug Module
+
+`RiscvCommunicationInterface` 直接操作 Debug Module 的寄存器（`dmcontrol`、`dmstatus`、`abstractcs`、`data`、`progbuf`）。它支持：
+
+- **抽象命令**：通过 progbuf 执行寄存器读写和内存访问；错误用 `AbstractCommandErrorKind` 区分（Busy、NotSupported、Exception、HaltResume、Bus、Other）。
+- **System Bus Access（SBA）**：直接经系统总线读写内存，绕过 progbuf；目标描述可以按区域覆盖内存访问方式。
+- **triggers**：硬件断点用 mcontrol/mcontrol6（`tdata1`/`tdata2`）；RV32 和 RV64 的 trigger type 位位置不同，`XlenMode` 负责打包/解包。
+- **hart 与 XLEN**：`select_hart` 选择 hart；`Xlen32`/`Xlen64` 标记类型统一了 XLEN 相关差异（寄存器宽度、寄存器文件、断点地址校验）。
+- **CSR 与寄存器文件**：`registers.rs`/`registers64.rs` 定义 GPR、CSR，RV32E 和带 FPU 的寄存器文件分别处理。
+
+RISC-V 调试规范有 0.13 和 1.0 两个版本，接口代码同时兼容，`RiscvError` 里保留了对不支持 DTM/DM 版本、CSR 地址、progbuf 大小等的错误区分。
+
+#### 4.3 Xtensa：XDM、寄存器、指令解码
+
+Xtensa 用的是 Espressif/Cadence 的 Nexus 风格 XDM（Xtensa Debug Module）。
+
+```mermaid
+flowchart TB
+    PROBE[JTAG] --> XDM[XDM<br/>Nexus 寄存器]
+    XDM --> NAR[NAR 选寄存器]
+    XDM --> NDR[NDR 读写]
+    XDM --> DIR[DIR0 / DIR0EXEC 执行指令]
+    XDM --> DSR[DSR / DDR 状态数据]
+    XDM --> REG[寄存器 / 寄存器缓存]
+```
+
+##### 4.3.1 XDM 访问
+
+`xdm.rs` 是底层访问层，通过 JTAG 的 IR 指令（`NAR`、`NDR`、`PowerControl`、`PowerStatus`、`Idcode`）操作 XDM：
+
+- `NAR`（Nexus Address Register）选择要访问的寄存器（如 `OCDID`、`DCRSET`/`DCRCLR`、`DSR`、`DDR`）；
+- `NDR`（Nexus Data Register）读写数据；
+- `DIR0`/`DIR0EXEC`（Debug Instruction Register）注入并执行指令；
+- `PowerControl`/`PowerStatus` 控制调试域上电。
+
+指令执行有 idle 时钟（`MIN_EXEC_IDLE_CYCLES`/`MAX_EXEC_IDLE_CYCLES`）处理“上一指令还在执行”的状态。
+
+##### 4.3.2 寄存器与窗口
+
+`XtensaCommunicationInterface` 处理两个 Xtensa 特有的复杂性：
+
+- **Debug Level**：调试异常可以配置在 L2–L7，PC/PS 分别存在 `EpcN`/`EpsN`，需要按 level 选择正确的寄存器；
+- **窗口寄存器文件**：Xtensa 是 windowed ABI，物理寄存器比逻辑寄存器多，`register_cache.rs` 维护缓存，把当前窗口映射出来。
+
+`XtensaCoreState` 还记录 `pc_written`（是否刚写过 PC，避免 resume 时重复加 1）和 `current_instruction`。
+
+##### 4.3.3 指令解码
+
+`xtensa/arch/instruction` 解码 16/24 位指令。调试器需要它来：
+
+- **单步**：识别 `waiti`（不会真正单步执行，而是等中断），需要特殊处理；
+- **半主机**：识别 `break` 形式的 semihosting 调用；
+- **PC 前进**：区分指令宽度以计算下一条指令地址。
+
+所以 Xtensa 是三种架构里唯一需要“指令级解码”才能正确单步和识别半主机的。
+
+#### 4.4 调试序列（sequences）的作用与厂商差异
+
+三种架构都有对应的 sequence trait：
+
+- `ArmDebugSequence`
+- `RiscvDebugSequence`
+- `XtensaDebugSequence`
+
+`Target.debug_sequence` 用 `DebugSequence` 枚举持有其中之一。它们解决同一个问题：**同一架构下，不同厂商的芯片在“连接后要做什么、怎么复位、怎么解锁、内存映射从哪来”上完全不同。**
+
+##### 4.4.1 ARM 的序列钩子
+
+`ArmDebugSequence` 的方法大多直接对应 CMSIS-Pack 的 debug description：
+
+| 钩子 | 对应 CMSIS-Pack 函数 | 作用 |
+| --- | --- | --- |
+| `debug_port_setup` | `DebugPortSetup` | 建立 DP 连接，SWD/JTAG 切换、dormant/alert |
+| `debug_device_unlock` | `DebugDeviceUnlock` | 解锁芯片（受 `Permissions` 控制，可能触发擦除） |
+| `debug_core_start` | `DebugCoreStart` | 使能内核调试 |
+| `reset_hardware_assert` / `deassert` | `ResetHardwareAssert` / `ResetHardwareDeassert` | 复位线控制（connect-under-reset） |
+| `reset_catch_set` / `clear` | `ResetCatchSet` / `ResetCatchClear` | 复位后停在第一条指令 |
+| `recover_support_start` | `RecoverSupportStart` | 低功耗丢连接后的恢复 |
+| `debug_core_stop` | `DebugCoreStop` | 断开调试 |
+| `detect_memory_map` | — | 运行时探测/修正内存映射 |
+| `on_attach` | — | 内核 attach 前回调 |
+| `prepare_loading_to_ram` | — | RAM 启动镜像写入前准备 |
+| `debug_erase_sequence` / `debug_flash_sequence` / `flash_compare` | — | host-side 擦除/烧录/校验 |
+
+默认实现是 `DefaultArmSequence`；厂商在 `vendor/*/sequences` 里覆盖需要的钩子，例如 ST 的 STM32H7/N6、NXP 的 MCX、TI 的 ICEPick、Infineon 的 PSoC、Nordic 的 nRF52/53/54、Raspberry Pi 的 RP2040/RP235x 等。
+
+##### 4.4.2 RISC-V / Xtensa 的序列钩子
+
+两者接口更薄，主要围绕连接、复位、半主机、烧录：
+
+| 概念 | RISC-V | Xtensa |
+| --- | --- | --- |
+| 连接后 | `on_connect` | `on_connect` |
+| 停止时 | `on_halt` | `on_halt` |
+| 复位后停住 | `reset_catch_set` / `reset_catch_clear`（`resethaltreq`） | `reset_system_and_halt` |
+| 内存映射 | `detect_memory_map` | `detect_memory_map` |
+| RAM 运行准备 | `prepare_loading_to_ram` / `prepare_running_on_ram` | 同名 |
+| host-side flash | `debug_flash_sequence` | `debug_flash_sequence` |
+| flash compare | `flash_compare` | `flash_compare` |
+| 半主机 | `on_unknown_semihosting_command` | `on_unknown_semihosting_command` |
+
+##### 4.4.3 序列与目标数据的关系
+
+序列不是硬编码在架构层，而是从目标描述里选出来的。`probe-rs-target` 的 `ChipFamily`/`Chip` 里记录每个芯片用哪个 vendor 序列；`target-gen` 从 CMSIS-Pack 的 debug description 生成 YAML 时带上这些信息。这样：
+
+- 核心库不需要知道“STM32H7 的复位流程”或“PSoC6 的解锁流程”；
+- 新芯片支持往往是“选一个已有序列 + 写目标 YAML”，而不是改架构代码；
+- host-side flashing（`debug_flash_sequence`）和 flash compare（`flash_compare`）也让“不适合在目标 RAM 跑 FLM 算法”的芯片有另一条烧录路径。
+
+#### 4.5 多架构统一的边界与代价
+
+三种架构最终都收敛到 `CoreInterface` 和 `MemoryInterface`，`Session` 用一个 `ArchitectureInterface` 枚举分派：
+
+```rust
+enum ArchitectureInterface {
+    Arm(Box<dyn ArmDebugInterface>),
+    ArmWithRiscv { arm, riscv_mem_ap_cores },  // RP2350 这类 ARM DAP + RISC-V mem-AP
+    Jtag(Probe, Vec<JtagInterface>),          // RISC-V / Xtensa
+}
+```
+
+统一的代价体现在几个地方：
+
+- **寄存器模型不同**：ARM 是 `DHCSR`/`DBGDSCR`，RISC-V 是 DMI 寄存器 + CSR，Xtensa 是 Nexus 寄存器 + 窗口缓存；`CoreInterface::registers()` 返回的是各自静态寄存器文件。
+- **断点模型不同**：ARM-M 用 FPB 内存映射寄存器，A/R 用调试寄存器，RISC-V 用 triggers（mcontrol/mcontrol6），Xtensa 用 IBreakA。
+- **复位/停止不同**：ARM 走 DP 的 debug request + reset catch，RISC-V 走 `dmcontrol` 的 `resethaltreq`，Xtensa 走 DCR + debug level。
+- **半主机检测不同**：ARM 是 `BKPT 0xAB`，RISC-V 是三指令序列，Xtensa 是 `break`；三段检测逻辑各写一份。
+- **错误模型不同**：`Error` 有 `Arm`/`Riscv`/`Xtensa` 三个变体，底层错误各自定义后向上转换。
+- **动态分发开销**：每个 `Core` 里是一个 `Box<dyn CoreInterface>`，调用经虚函数分发。
+- **架构覆盖面**：目前只有 ARM、RISC-V、Xtensa；MIPS、ARC 等不在支持范围。
+
+还有一个硬约束：`Target::architecture()` 断言目标里所有核必须同架构（`ArmWithRiscv` 是特例，因为 RP2350 这种芯片把 RISC-V 核挂在 ARM DAP 的 mem-AP 后面）。这也是为什么多架构混合核的处理相对有限。
+
+#### 4.6 本章小结
+
+- ARM 的调试链是 DP → AP → Memory-AP → ROM table → 组件/内核，`DapAccess`/`DpAccess`/`ApAccess` 三层类型化访问覆盖 ADIv5/ADIv6 差异。
+- RISC-V 把物理传输收敛到 `DtmAccess`，Debug Module 提供抽象命令、SBA、triggers、hart/XLEN 管理。
+- Xtensa 通过 Nexus XDM 访问，额外的寄存器缓存和指令解码是它区别于另外两家的复杂点。
+- 三种 `*DebugSequence` trait 是厂商扩展点，把 CMSIS-Pack debug description 和 vendor 私有逻辑下沉到目标描述，而不是核心库。
+- 统一的 `CoreInterface`/`MemoryInterface` 让上层共享烧录、RTT、DAP、GDB，但寄存器、断点、复位、半主机、错误模型仍是每架构一套实现。
+
+下一章进入目标描述体系，看这些架构信息如何被编码进 YAML、如何在构建期变成 bincode，以及 `Registry` 如何把它们变成可用的 `Target`。
 
 ### 第 5 章 目标描述与注册表
 
