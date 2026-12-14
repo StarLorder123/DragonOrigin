@@ -8,7 +8,7 @@
 DragonOrigin/
 ├── 01-programming-languages/    # 编程语言：C、Dart、Go、JavaScript/TypeScript、Python、Rust
 ├── 02-application-development/  # 应用开发：前端框架、构建工具、后端架构、软件工程
-├── 03-toolchain-debuggers/      # 工具链与调试器：VSCode、桌面应用、调试器、编译原理、LLVM
+├── 03-toolchain-debuggers/      # 工具链与调试器：VSCode、调试器、编译原理、LLVM
 ├── 04-computer-systems/         # 计算机基础与系统：操作系统、网络、Linux/运维、安全
 ├── 05-ai-and-data/              # 人工智能与数据：机器学习、数据库与数据仓库
 ├── assets/                      # 图片，按笔记名分目录
@@ -20,14 +20,14 @@ DragonOrigin/
 ## 内容主题
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
-- **应用开发**：React、Vue、Webpack、gulp、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式
-- **工具链与调试器**：VSCode 源码解析、Electron、Markdown 编辑器、Web Shell、调试器（JTAG、Arm 与 RISC-V 外部调试、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
+- **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式
+- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
 
 ## 笔记索引
 
-> 共 57 篇，按 5 个领域、21 个小类组织；各小类内按由浅入深排列。
+> 共 57 篇，按 5 个领域、20 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -93,21 +93,18 @@ _前端、后端、高并发架构与软件工程_
 
 - [软件设计原则](02-application-development/software-engineering/software-design-principles.md) — 六大面向对象设计原则
 - [软件设计模式](02-application-development/software-engineering/software-design-patterns.md) — 创建型、结构型与行为型模式
+- [Electron基础](02-application-development/software-engineering/electron-basics.md) — 进程模型、上下文隔离与 IPC
+- [MarkDown编辑器](02-application-development/software-engineering/markdown-editor.md) — Markdown 语法与 marked 解析器
+- [Web Shell的设计与实现](02-application-development/software-engineering/web-shell.md) — 双进程架构、xterm.js 与 ssh2
 
 ### 工具链与调试器
 
-_VSCode 源码、Electron、调试器、编译原理与 LLVM 工具链_
+_VSCode 源码、调试器、编译原理与 LLVM 工具链_
 
 #### VSCode
 
 - [VSCode解析](03-toolchain-debuggers/vscode/vscode-internals.md) — 架构、IPC、插件机制、LSP/DAP 与源码解析
 - [VSCode调试配置](03-toolchain-debuggers/vscode/vscode-debugging-configuration.md) — launch.json 与多语言调试配置
-
-#### 桌面应用
-
-- [Electron基础](03-toolchain-debuggers/desktop-apps/electron-basics.md) — 进程模型、上下文隔离与 IPC
-- [MarkDown编辑器](03-toolchain-debuggers/desktop-apps/markdown-editor.md) — Markdown 语法与 marked 解析器
-- [Web Shell的设计与实现](03-toolchain-debuggers/desktop-apps/web-shell.md) — 双进程架构、xterm.js 与 ssh2
 
 #### 调试器
 

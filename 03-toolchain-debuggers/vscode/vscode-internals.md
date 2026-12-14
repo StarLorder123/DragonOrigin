@@ -409,7 +409,7 @@
 ## 3.1.  TypeScript基础
 - [TypeScript基础知识](../../01-programming-languages/javascript-typescript/typescript-basics.md)
 ## 3.2.  Electron基础
-- [Electron基础](../desktop-apps/electron-basics.md)
+- [Electron基础](../../02-application-development/software-engineering/electron-basics.md)
 ## 3.3.  Webpack基础
 - [Webpack基础](../../02-application-development/build-tools/webpack-basics.md)
 ## 3.4.  Nodejs事件循环机制
@@ -658,7 +658,7 @@
 - javascript中的proxy代理和java中的反射机制很像。
 - [JavaScript Proxy解析](../../01-programming-languages/javascript-typescript/javascript-proxy.md)
 ## 3.10 MarkDown编辑器
-- [MarkDown编辑器](../desktop-apps/markdown-editor.md)
+- [MarkDown编辑器](../../02-application-development/software-engineering/markdown-editor.md)
 -
 # 4.  VSCode中的基本概念
 ## 4.1.  Disposable
@@ -4618,7 +4618,7 @@
   ```
 # 10.  其他设计实践
 ## 10.1.  Web Shell/Remote Shell设计
-- [Web Shell的设计与实现](../desktop-apps/web-shell.md)
+- [Web Shell的设计与实现](../../02-application-development/software-engineering/web-shell.md)
 ## 10.2.  Open VSX
 - Open VSX是一个供应商中立的开源替代品,用于Visual Studio Marketplace。它提供了一个管理VS Code扩展的服务器应用程序、一个类似于VS Code Marketplace的Web应用程序,以及一个类似于vsce的用于发布扩展的命令行工具。官方链接：[https://open-vsx.org/](https://open-vsx.org/)
   

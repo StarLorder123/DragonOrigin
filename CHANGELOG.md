@@ -17,6 +17,7 @@
 
 ### 变更
 
+- **桌面应用笔记归入应用开发**（12-14）— `Electron基础`、`MarkDown编辑器`、`Web Shell的设计与实现` 从 `03-toolchain-debuggers/desktop-apps/` 移入 `02-application-development/software-engineering/`，`desktop-apps` 小类随之移除（小类 21 → 20，笔记仍 57 篇）；`vscode-internals.md` §3.2、§3.10、§10.1 三处相对链接改为 `../../02-application-development/software-engineering/…`；`README.md` 的目录树、内容主题、分区副标题与索引条目同步，`AGENTS.md` 目录说明同步
 - **结构英文化与分类合并**（12-12）— 目录、文件名与笔记 H1 标题全面英文化；7 个领域合并为 5 个：`02-前端开发` + `07-后端与工程` → `02-application-development`（前端框架/构建工具/后端架构/软件工程），`03-编辑器与IDE` + `04-编译与工具链` → `03-toolchain-debuggers`（VSCode/桌面应用/调试器/编译原理/LLVM），`05-计算机基础与系统` → `04-computer-systems`，`06-人工智能与数据` → `05-ai-and-data`；57 篇笔记文件名与 H1 标题改为英文，`assets/` 图片目录同步改名并修正图片引用，`索引.md` 与 README 合并为一份中文 `README.md`，站内链接同步更新，笔记总数保持 57；新增 `AGENTS.md` 面向 AI 助手的维护指南
 - **probe-rs 收录**（12-10）— `索引.md` 调试器小类在 `RISC-V外部调试.md` 之后新增 `probe-rs解析.md` 一条，计数 56 → 57；`README.md` 同步篇数与调试器主题
 - **Arm/RISC-V 笔记分目录**（12-09）— `03-编辑器与IDE/调试器/` 下新建 `Arm/`、`RISC-V/` 两个子目录：`Arm外部调试.md`、`Armv7-M Trace解析.md`、`Armv7-M 指令集解析.md`、`Armv7-M ETM 事件与指令.md` 移入 `Arm/`，`RISC-V外部调试.md` 移入 `RISC-V/`；JTAG、嵌入式 IDE、Codelldb、LLDB、TeleDAP 留在调试器根目录。同步修正笔记间相对链接与 `索引.md` 路径，索引仍为 56 篇

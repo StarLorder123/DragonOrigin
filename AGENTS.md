@@ -12,7 +12,7 @@
 DragonOrigin/
 ├── 01-programming-languages/    # 编程语言（C、Dart、Go、JS/TS、Python、Rust）
 ├── 02-application-development/  # 应用开发（前端框架/构建工具/后端架构/软件工程）
-├── 03-toolchain-debuggers/      # 工具链与调试器（VSCode/桌面应用/调试器/编译原理/LLVM）
+├── 03-toolchain-debuggers/      # 工具链与调试器（VSCode/调试器/编译原理/LLVM）
 ├── 04-computer-systems/         # 计算机基础与系统（OS/网络/Linux/安全）
 ├── 05-ai-and-data/              # 人工智能与数据（机器学习/数据仓库）
 ├── assets/                      # 图片，按笔记英文名分目录
