@@ -1414,13 +1414,331 @@ enum ArchitectureInterface {
 
 ### 第 5 章 目标描述与注册表
 
-- 5.1 YAML schema：ChipFamily、Chip、Core、内存、Flash、扫描链
-- 5.2 构建期 bincode 内嵌
-- 5.3 Registry 与运行时加载
-- 5.4 芯片自动识别：IDCODE 与 magic
-- 5.5 target-gen 与 CMSIS-Pack 生成链路
-- 5.6 目标覆盖、维护成本与常见问题
-- 5.7 本章小结
+#### 5.1 YAML schema
+
+`probe-rs-target` 只定义数据结构，不依赖 `probe-rs` 本身。核心类型是 `ChipFamily`：
+
+```yaml
+name: STM32F4 Series
+manufacturer:
+  id: 0x20          # JEP106
+  cc: 0x0
+generated_from_pack: true
+pack_file_release: "2.17.1"
+variants: [ ... ]           # Chip
+flash_algorithms: [ ... ]   # RawFlashAlgorithm
+chip_detection: [ ... ]     # 可选
+```
+
+##### 5.1.1 `ChipFamily`
+
+| 字段 | 作用 |
+| --- | --- |
+| `name` | 系列名，如 `STM32F4`、`nRF52` |
+| `manufacturer` | JEP106 厂商码，用于 ROM table 自动识别 |
+| `variants` | 该系列下的所有 `Chip` |
+| `flash_algorithms` | 系列共享的 FLM 算法池，芯片按名字引用 |
+| `chip_detection` | 厂商私有的自动识别规则 |
+| `generated_from_pack` / `pack_file_release` | 生成来源与 pack 版本，便于追踪 |
+| `source` | `Generic` / `BuiltIn` / `External`，仅用于诊断，不参与序列化 |
+
+`ChipFamily::validate()` 是 schema 的“第二道防线”，会拒绝：
+
+- 重复的芯片名；
+- 引用了不存在的 Flash 算法；
+- 没有任何 core 的芯片；
+- 同一芯片混用不同架构的 core；
+- `debug_base`/`cti_base` 缺失的 Cortex-A/R；
+- core 与 `core_access_options` 类型不匹配；
+- 内存端口名与 core/其他端口重名；
+- 空内存映射（非 Generic）；
+- 越界/不落在 RAM 内的 RTT 扫描区域。
+
+##### 5.1.2 `Chip`
+
+```rust
+pub struct Chip {
+    pub name: String,
+    pub part: Option<u16>,
+    pub svd: Option<String>,
+    pub documentation: HashMap<String, String>,
+    pub package_variants: Vec<String>,
+    pub cores: Vec<Core>,
+    pub memory_ports: Vec<MemoryPort>,
+    pub memory_map: Vec<MemoryRegion>,
+    pub flash_algorithms: Vec<String>,
+    pub rtt_scan_ranges: Option<Vec<Range<u64>>>,
+    pub jtag: Option<Jtag>,
+    pub default_binary_format: Option<String>,
+    pub skip_reset_on_ram_boot: bool,
+}
+```
+
+`part` 是芯片 `PART` 寄存器值，配合 `manufacturer` 做 `ChipInfo` 匹配；`package_variants` 允许 `nRF52832_xxAA`、`nRF52832_xxAB` 这种同 die 不同封装共用一份描述；`rtt_scan_ranges` 用于限制 RTT 扫描范围，避免在大 RAM 芯片上全量扫描。
+
+##### 5.1.3 `Core` 与 `CoreAccessOptions`
+
+```rust
+pub struct Core {
+    pub name: String,
+    pub core_type: CoreType,
+    pub core_access_options: CoreAccessOptions,
+}
+```
+
+`CoreAccessOptions` 按架构分三种：
+
+| 架构 | 选项 | 关键字段 |
+| --- | --- | --- |
+| ARM | `ArmCoreAccessOptions` | `ap`（APv1 编号或 APv2 地址）、`targetsel`、`debug_base`、`cti_base`、`jtag_tap` |
+| RISC-V | `RiscvCoreAccessOptions` | `hart_id`、`jtag_tap`、`mem_ap`（RP235x 这类 mem-AP DTM）、`memory_access` 覆盖 |
+| Xtensa | `XtensaCoreAccessOptions` | `jtag_tap`、`debug_level`、`hw_breakpoint_num`、FPU/窗口属性、`skip_bulk_write_status` |
+
+`CoreType` 共 10 种：`Armv6m`、`Armv7a`、`Armv7r`、`Armv7m`、`Armv7em`、`Armv8a`、`Armv8m`、`Riscv`、`Riscv64`、`Xtensa`。`Architecture` 只有 ARM/RISC-V/Xtensa 三值，schema 校验会保证同一芯片内不混架构。
+
+##### 5.1.4 内存与 Flash
+
+`MemoryRegion` 是三选一：
+
+```rust
+pub enum MemoryRegion {
+    Ram(RamRegion),
+    Generic(GenericRegion),
+    Nvm(NvmRegion),
+}
+```
+
+三者共有 `range`、`cores`、`memory_ports`、`access`（read/write/execute/boot）；`RamRegion`/`NvmRegion` 还各有 `is_alias`。`is_alias` 的区域不会被“整片擦除”自动处理，但显式写入仍可命中；`memory_ports` 让不经过 core 的访问路径也能声明自己可达的区域。
+
+`NvmRegion` 关联的 `FlashProperties` 决定布局：
+
+| 字段 | 作用 |
+| --- | --- |
+| `address_range` | 该 Flash 的地址范围 |
+| `page_size` | 编程页大小 |
+| `erased_byte_value` | 擦除后的字节值（通常 0xFF） |
+| `program_page_timeout` / `erase_sector_timeout` | 算法调用超时 |
+| `sectors` | `SectorDescription { size, address }` 列表，支持同一 Flash 内不同扇区大小 |
+
+`RawFlashAlgorithm` 是 FLM 的 YAML 表示，关键字段包括：
+
+- `instructions`：算法机器码（YAML 里 base64，bincode 里直接字节）；
+- `load_address` / `data_load_address` / `data_section_offset`：RAM 布局；
+- `pc_init` / `pc_uninit` / `pc_program_page` / `pc_erase_sector` / `pc_erase_all` / `pc_verify` / `pc_blank_check` / `pc_read`：入口偏移；
+- `vendor_functions`：`VendorFunc_*` 提取出的厂商入口（如 `Signatures_md5`）；
+- `rtt_location` / `rtt_poll_interval`：算法通过 RTT 输出调试信息；
+- `stack_size` / `stack_overflow_check`：栈配置；
+- `transfer_encoding`：`Raw` 或 `Miniz` 压缩；
+- `big_endian`：算法指令字节序；
+- `cores`：哪些 core 可以跑这个算法。
+
+##### 5.1.5 JTAG 与内存端口
+
+`Jtag` 描述扫描链：
+
+- `scan_chain`：`ScanChainElement { name, ir_len }` 列表；
+- `force_scan_chain`：为 true 时跳过自动扫描，直接用描述（适合上电早期不响应 IDCODE 的 RISC-V）；
+- `riscv_tunnel`：`RiscvJtagTunnel { ir_id, ir_width }`，把 RISC-V DMI 包在私有 JTAG IR 后面；
+- `scan_mode`：`Jtag` / `Oscan1` / `Oscan1Short`。
+
+`MemoryPort` 描述不经过 core 的 AP 访问路径：`name` + `ArmMemoryPortOptions { ap, targetsel }`。RTT 在 core 不可用时可以通过 memory port 读写。
+
+#### 5.2 构建期 bincode 内嵌
+
+`probe-rs/build.rs` 只做一件事：把 `targets/` 和可选的 `PROBE_RS_TARGETS_DIR` 编译成 bincode：
+
+```rust
+let dest_path = Path::new(&out_dir).join("targets.bincode");
+probe_rs_target::process_targets(&source_paths, &dest_path);
+```
+
+`process_targets` 的流程：
+
+1. 递归遍历目录（排序，保证可复现）；
+2. 逐个 `yaml_serde::from_str::<ChipFamily>`；
+3. bincode 序列化整个 `Vec<ChipFamily>`；
+4. 反序列化校验一次，失败直接 panic（避免发布坏目标库）；
+5. 写入 `OUT_DIR/targets.bincode`。
+
+运行时 `registry.rs` 用 `include_bytes!` 嵌入：
+
+```rust
+const BUILTIN_TARGETS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/targets.bincode"));
+```
+
+首次使用时 `LazyLock<RwLock<Vec<ChipFamily>>>` 解码一次；`Registry::from_builtin_families()` 克隆到自己的 `Vec`，再叠加通用目标。
+
+这样做的收益：
+
+- 运行时零 YAML 解析、零外部文件依赖；
+- 目标库和二进制版本强绑定，不会出现“工具与目标文件不匹配”；
+- `PROBE_RS_TARGETS_DIR` 允许在构建时追加私有目标。
+
+代价是：更新目标要重新编译；运行时新增目标只能走 `Registry::add_target_family_from_yaml`。
+
+#### 5.3 Registry 与运行时加载
+
+`Registry` 是一个很薄的家族列表：
+
+```rust
+pub struct Registry {
+    families: Vec<ChipFamily>,
+}
+```
+
+它提供三类能力：
+
+##### 5.3.1 按名字查找
+
+`get_target_by_name(name)` 支持：
+
+- 精确匹配；
+- 前缀匹配（`match_name_prefix`），但小写 `x` 可匹配任意字符；
+- 多处匹配时报 `ChipNotUnique` 并列出候选；
+- 唯一前缀匹配会给出“建议使用完整名字”的 warning。
+
+`search_chips` 和 `get_targets_by_family_name` 用于 CLI 的补全/搜索。
+
+##### 5.3.2 按芯片信息查找
+
+`get_target_by_chip_info(ChipInfo::Arm { manufacturer, part })`：
+
+- 先用 JEP106 过滤 family；
+- 再用 `part` 过滤 variant；
+- 必须恰好一个匹配，否则 `ChipAutodetectFailed`。
+
+这是 ARM ROM table 自动识别的最后一步。
+
+##### 5.3.3 运行时追加/覆盖
+
+- `add_target_family(family)` 会先 `validate()`，然后按名字大小写不敏感地移除旧 family，再 push 新的。这样外部 YAML 可以覆盖内置目标。
+- `add_target_family_from_yaml(yaml)` 是它的字符串版本，CLI 的 `--chip-description-path` 等入口会用到。
+- 插件通过 `add_builtin_target(family)` 直接向全局 `BUILTIN_TARGETS` 追加，随后新建的 `Registry` 就能看到。
+
+`Target::new(family, chip)` 负责把静态描述变成运行时对象：
+
+- 按 `chip.flash_algorithms` 名字从 family 的算法池里取 `RawFlashAlgorithm`；
+- 如果算法覆盖的地址范围不在 `memory_map` 里，会合成一个 `is_alias` 的 NVM 区域（常见于 option bytes/OTP）；
+- 填充 `Target` 的 `cores`、`memory_ports`、`memory_map`、`debug_sequence`、`rtt_scan_regions`、`jtag`、`default_format`、`skip_reset_on_ram_boot`。
+
+`TargetSelector` 把“用户想连哪个芯片”抽象成三种：
+
+| 形式 | 行为 |
+| --- | --- |
+| `Unspecified(name)` | 走 `Registry` 名字查找 |
+| `Specified(Target)` | 直接使用调用方构造的 `Target` |
+| `Auto` | 先 attach 到未知目标，再走自动识别 |
+
+#### 5.4 芯片自动识别：IDCODE 与 magic
+
+`TargetSelector::Auto` 的识别顺序在 `vendor::auto_determine_target` 里：
+
+```text
+探针固件信息 → ARM（ROM table/JEP106 + 厂商序列）→ RISC-V（IDCODE）→ Xtensa（IDCODE）
+```
+
+几个关键点：
+
+- **尽力而为**：某个架构探测失败不会终止整个流程，只会尝试下一个；
+- **ARM 先试 `DpAddress::Default`，再试 RP2040 的 multidrop `0x01002927`**，因为 RP2040 只能通过 multidrop 访问；
+- **ARM 厂商序列**：某些芯片默认序列够不到（例如 JTAG router 后面），厂商可以提供 `try_create_arm_detection_sequence`，先用私有序列把链路打通；
+- **RISC-V/Xtensa**：进入 debug mode，读 IDCODE，再交给各厂商的 `try_detect_riscv_chip`/`try_detect_xtensa_chip`；
+- **探针侧信息**：WCH-Link 这类探针固件本身知道目标，`try_detect_chip_from_probe` 可以先行命中。
+
+`probe-rs-target` 里的 `ChipDetectionMethod` 是这些厂商规则的声明式形式，目前包括：
+
+| 方法 | 依赖 |
+| --- | --- |
+| `AtsamDsu` | Microchip DSU DID 寄存器 |
+| `Espressif` | 调试模块 IDCODE + magic 地址 |
+| `NordicConfigId` / `NordicFicrInfo` | FICR CONFIGID / INFO |
+| `InfineonXmcScu` / `InfineonPsocSiid` | XMC SCU / PSoC silicon ID |
+| `RenesasPnr` | Renesas PNR |
+| `WchLink` | WCH-Link 探针固件 |
+| `NxpMcxa` | MCXA SYSCON |
+| `Cw32Signature` | CW32 工厂签名 |
+| `TiIcepick` / `TiCfgAp` | TI ICEPick / CFG-AP |
+
+厂商在 `vendor/*/mod.rs` 里实现 `Vendor` trait 的检测方法，读取对应寄存器后返回目标名；`Registry` 再按名字取 `Target`。
+
+#### 5.5 target-gen 与 CMSIS-Pack 生成链路
+
+`target-gen` 有五个子命令：
+
+| 子命令 | 输入 | 输出 |
+| --- | --- | --- |
+| `pack` | `.pack` zip 或含 `.pdsc` 的目录 | 目标 YAML |
+| `arm` | Keil `Keil.pidx`（可过滤） | 目标 YAML |
+| `elf` | FLM ELF | 算法 YAML/更新已有 YAML |
+| `test` | 模板 YAML + ELF + 探针 | 在真实芯片上测试算法 |
+| `reformat` | YAML 文件/目录 | 规范化格式（`--check` 只检查） |
+
+##### 5.5.1 `pack` / `arm`
+
+`pack` 用 `cmsis-pack` crate 解析 `.pdsc`，对每个 `device`：
+
+- 从 `processor` 生成 `Core`（Cortex-M0/M0+/M3/M4/M7/M23/M33/M55/M85 等）；
+- 从 `device.memory` 生成 `RamRegion` / `NvmRegion` / `GenericRegion`，并修补一些厂商的已知错误（`patch_memmap`）；
+- 从 `algorithm` 引用的 FLM ELF 里提取 `RawFlashAlgorithm`；
+- 生成 `ChipFamily`，`generated_from_pack = true`，记录 `pack_file_release`；
+- 目前 `svd`、`jtag.scan_chain` 等字段仍是 TODO。
+
+`arm` 从 Keil 的 `Keil.pidx` 拉取 pack 列表：
+
+- 默认只生成 probe-rs 已支持的 family（避免生成大量无法维护的目标）；
+- `--filter` 可以突破这个限制；
+- 跳过 deprecated pack；
+- 并行下载/解析（`buffer_unordered(32)`）。
+
+##### 5.5.2 `elf`
+
+`target-gen elf` 从 FLM ELF 提取：
+
+- `FlashDevice` 符号 → `FlashProperties`（page/sector/erased value/timeouts）；
+- `AlgorithmBinary` → 连续的代码/blob；
+- `Init`/`UnInit`/`EraseChip`/`EraseSector`/`ProgramPage`/`Verify`/`BlankCheck`/`ReadFlash` → 入口偏移；
+- `_SEGGER_RTT` → `rtt_location`；
+- `PAGE_BUFFER` → `data_load_address`；
+- `VendorFunc_*` → `vendor_functions`（去掉前缀）；
+- `--fixed-load-address` 时要求各段在 RAM 中连续，并记录 `load_address`/`data_section_offset`。
+
+`--update` 会读取已有 YAML，保留 `load_address`、`cores`、`description`、`rtt_poll_interval` 等无法从 ELF 推导的字段，再用 `yaml_update` 尽量保留注释。
+
+##### 5.5.3 `reformat`
+
+`reformat` 先反序列化 YAML 再序列化，目标是让生成物稳定、diff 友好。`yaml_update::reformat` 会尝试基于原文编辑以保留注释；失败时退化为“整文件重写，注释丢失”。CI 用：
+
+```bash
+cargo run -p target-gen -- reformat --check probe-rs/targets
+cargo run -p target-gen -- reformat --check probe-rs-espressif/targets
+```
+
+##### 5.5.4 覆盖与维护成本
+
+当前目标规模：
+
+- `probe-rs/targets/*.yaml`：265 个家族文件；
+- `probe-rs-espressif/targets/*.yaml`：13 个 ESP 目标；
+- 每个家族文件可包含多个 chip variant。
+
+维护成本主要来自：
+
+- CMSIS-Pack 更新后需要重新生成并 review diff；
+- 厂商 memory map 错误需要手工修补（`patch_memmap` 只是部分规则）；
+- FLM 是二进制黑盒，出错时只能靠 RTT/日志/反汇编；
+- 手写目标与生成目标混在一起，`generated_from_pack`/`pack_file_release` 是判断依据；
+- 目标名字前缀匹配容易产生歧义，CI/unit test 会校验重复名。
+
+#### 5.6 本章小结
+
+- 目标描述是强类型 YAML：`ChipFamily` 管系列，`Chip` 管变体，`Core`/`MemoryRegion`/`RawFlashAlgorithm` 管访问与烧录。
+- 构建期 `build.rs` 把 YAML 压成 bincode 内嵌，运行时零解析；`PROBE_RS_TARGETS_DIR` 和 `add_target_family_from_yaml` 提供扩展口。
+- `Registry` 负责名字/芯片信息匹配和运行时覆盖；`Target::new` 把静态描述解析成可用的 `Target`。
+- 自动识别是多级、尽力而为的：探针固件 → ARM ROM table/JEP106 → RISC-V/Xtensa IDCODE → 厂商规则。
+- `target-gen` 把 CMSIS-Pack 和 FLM ELF 变成 YAML；`reformat` 与 CI 保证数据可维护。
+- 数据驱动降低了“加芯片”的门槛，但也把正确性压力转移到了 YAML、pack 和 FLM 上。
+
+下一章进入烧录子系统，看 `FlashLoader` 如何把镜像变成擦除/编程/校验计划，以及 FLM 算法在目标 RAM 里到底怎么被调用。
 
 ### 第 6 章 烧录子系统
 
