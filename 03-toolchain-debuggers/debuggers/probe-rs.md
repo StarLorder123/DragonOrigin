@@ -1742,22 +1742,745 @@ cargo run -p target-gen -- reformat --check probe-rs-espressif/targets
 
 ### 第 6 章 烧录子系统
 
-- 6.1 FlashLoader、layout、builder
-- 6.2 CMSIS-Pack FLM 算法的执行模型
-- 6.3 擦除、编程、校验策略
-- 6.4 镜像格式：ELF、BIN、IHEX、UF2
-- 6.5 host-side flashing
-- 6.6 失败模式、恢复与调试手段
-- 6.7 本章小结
+#### 6.1 FlashLoader、layout、builder
+
+一条完整的烧录流水线：
+
+```mermaid
+flowchart TB
+    IMG[ELF / BIN / IHEX / UF2] --> IL[ImageLoader]
+    IL --> FB[FlashBuilder<br/>地址 → 数据块]
+    FB --> FL[FlashLoader]
+    FL --> PLAN[prepare_plan<br/>按 NVM 区域生成计划]
+    PLAN --> RAM[Flasher<br/>RAM FLM 算法]
+    PLAN --> HOST[HostSideFlasher<br/>host-side 序列]
+    RAM --> E[Erase]
+    RAM --> P[Program]
+    RAM --> V[Verify]
+    HOST --> E2[erase_all / erase_sector]
+    HOST --> P2[program / program_image]
+    HOST --> V2[compare]
+```
+
+##### 6.1.1 `FlashLoader`
+
+`FlashLoader` 是“待烧录数据”的容器：
+
+```rust
+pub struct FlashLoader {
+    memory_map: Vec<MemoryRegion>,
+    builder: FlashBuilder,
+    source: TargetDescriptionSource,
+    vector_table_addr: Option<u64>,
+    read_flasher_rtt: bool,
+}
+```
+
+它提供：
+
+- `add_data(address, data)`：把一块数据加入 `FlashBuilder`，并检查地址是否落在 `memory_map` 内；
+- `load_image(session, file, format, instr_set)`：调用 `ImageLoader` 解析文件，必要时检查镜像指令集与目标是否兼容；
+- `commit(session, options)`：生成计划并真正执行；
+- `set_vector_table_addr` / `boot_info`：记录向量表位置，决定是“从 Flash 启动”还是“从 RAM 启动”；
+- `read_rtt_output(true)`：允许读取 FLM 算法自己的 RTT 调试输出。
+
+`FlashLoader` 本身不知道 ELF/HEX 的细节，镜像格式由 `ImageLoader` 负责；它也不知道 FLM 怎么调用，执行由 `Flasher` 负责。这种分工让“加一种镜像格式”和“加一种烧录方式”互不影响。
+
+##### 6.1.2 `FlashBuilder`
+
+`FlashBuilder` 只有一个字段：
+
+```rust
+pub struct FlashBuilder {
+    pub data: BTreeMap<u64, Vec<u8>>,
+}
+```
+
+它按地址排序保存数据块，并做两件事：
+
+- **拒绝重叠**：新数据与已有数据重叠时返回 `FlashError::DataOverlaps`；
+- **合并相邻块**：如果新数据刚好接在左邻居末尾，就直接 `extend`，减少块数量。
+
+`data_in_range` 会按给定范围裁剪数据块，保证返回的每段都完整落在范围内；`build_layout` 用它来逐页、逐扇区检查数据。
+
+##### 6.1.3 `FlashLayout`
+
+`build_layout` 针对一个 `NvmRegion` + 一套 `FlashProperties` 生成布局：
+
+```rust
+pub struct FlashLayout {
+    sectors: Vec<FlashSector>,          // 需要擦除的扇区
+    unerased_sectors: Vec<FlashSector>, // 比较发现已空、无需擦除的扇区
+    pages: Vec<FlashPage>,              // 需要编程的页
+    fills: Vec<FlashFill>,              // 擦除后要恢复的未写区域
+    data_blocks: Vec<FlashDataBlockSpan>, // 实际写入的数据范围
+}
+```
+
+生成规则：
+
+- 逐个扇区检查：只有“扇区内有数据”或“扇区所在页有数据”时才纳入布局；
+- 逐个页检查：页内有数据，或 `include_empty_pages && 扇区有数据` 时纳入；
+- 页缓冲区默认填 `erased_byte_value`，再把 `data_in_range` 的数据块拷贝进去；
+- 数据块之间的空洞记为 `FlashFill`，用于 `restore_unwritten_bytes`；
+- 实际写入的连续范围记为 `FlashDataBlockSpan`。
+
+`FlashLayout::prune` 是 `preverify` 的关键：比较后
+
+- `Match` 扇区：删除它的页、fill、data block；
+- `Empty` 扇区：从“待擦除”移到 `unerased_sectors`，只编程不擦除；
+- `Mismatch` 扇区：保留擦除和编程。
+
+`FlashPage` / `FlashSector` / `FlashFill` / `FlashDataBlockSpan` 都是布局的“名词”，不是实际硬件操作；真正的擦除/编程发生在 `Flasher` 或 `HostSideFlasher`。
+
+#### 6.2 CMSIS-Pack FLM 算法的执行模型
+
+##### 6.2.1 从 YAML 到可执行算法
+
+`RawFlashAlgorithm` 只是描述；`FlashAlgorithm::assemble_from_raw_with_core` 把它变成“可加载到某个 core 的 RAM 并调用”的形态：
+
+- 选择能放下算法的 RAM 区域（`ram_region`），以及可选的独立数据区域（`data_ram_region`）；
+- 把 `instructions` 按 4 字节对齐；
+- 在代码前插入**架构相关的返回陷阱**：
+  - Cortex-M：Thumb2 `BKPT`；
+  - Cortex-A/R v7：A32 `BKPT`；
+  - Cortex-A v8：`HLT`（`BKPT` 在 A/R 上不进 debug state）；
+  - RISC-V：两条 `EBREAK`；
+  - Xtensa：无 header。
+- 计算 `code_start`、`static_base`（r9 指向数据段）、`stack_bottom/top`、`page_buffers`；
+- 把 `pc_*` 偏移转换成绝对地址；
+- 根据可用 RAM 决定单缓冲还是双缓冲。
+
+RAM 布局大致是：
+
+```text
+load_address
+┌──────────────┐
+│ 返回陷阱 header │
+├──────────────┤
+│ 算法代码 code  │
+├──────────────┤
+│ 数据 data      │
+├──────────────┤
+│ 栈 stack       │
+├──────────────┤
+│ page buffer 0  │
+├──────────────┤
+│ page buffer 1  │  ← 仅双缓冲
+└──────────────┘
+```
+
+栈大小默认 512 字节（`FLASH_ALGO_STACK_SIZE`），可由 YAML 的 `stack_size` 覆盖；栈对齐 ARM 8 字节、RISC-V/Xtensa 16 字节。
+
+##### 6.2.2 加载与调用
+
+`Flasher::load`：
+
+1. `core.reset_and_halt()`；
+2. 把算法代码写到 `load_address`；
+3. 读回并逐字比较，失败返回 `FlashAlgorithmNotLoaded`；
+4. 用 `0x56` 填栈，用于后续栈溢出检测。
+
+`ActiveFlasher::call_function` 负责调用约定：
+
+| 寄存器 | 值 |
+| --- | --- |
+| `PC` | 算法入口 |
+| `r0`–`r3` | 函数参数 |
+| `r9` | `static_base`（仅 `init=true` 时设置） |
+| `SP` | `stack_top`（仅 `init=true` 时设置） |
+| `LR` | header 地址 + 偏移（Thumb +1，RISC-V +4） |
+| 返回值 | `r0`（错误码，0 表示成功） |
+
+调用后 `core.run()`，然后 `wait_for_completion`：
+
+- 轮询 `CoreStatus`，直到 `Halted`；
+- `LockedUp` 直接报错；
+- 超时返回 `FlashError::Core(Error::Timeout)`；
+- 每 `rtt_poll_interval` 读一次 FLM 的 RTT 输出；
+- 读 `r0` 作为结果；
+- 检查栈底是否仍是 `0x56`，不是则 `StackOverflowDetected`。
+
+各入口的参数：
+
+| 入口 | 参数 |
+| --- | --- |
+| `Init` | `r0=flash_start`、`r1=clock`、`r2=operation` |
+| `UnInit` | `r0=operation` |
+| `EraseSector` | `r0=sector_address` |
+| `EraseChip` | 无 |
+| `ProgramPage` | `r0=page_address`、`r1=size`、`r2=buffer_address` |
+| `Verify` | `r0=address`、`r1=size`、`r2=buffer_address`；成功返回 `address+size`，失败返回出错地址 |
+| `BlankCheck` | `r0=address`、`r1=size`、`r2=erased_byte` |
+| `ReadFlash` | `r0=address`、`r1=size`、`r2=buffer_address` |
+
+`transfer_encoding` 允许算法只接受压缩数据：`Miniz` 会把连续镜像 zlib 压缩后按页写入，算法自己按“第一页前 4 字节是压缩长度、短页表示镜像结束”的约定解压。`FlashEncoder` 负责编码，`Flasher` 不关心具体压缩格式。
+
+`vendor_functions` 是 `target-gen` 从 ELF 的 `VendorFunc_*` 符号提取的扩展入口，`ActiveFlasher::call_vendor_function` 可以用 r0–r3 调用它们。签名校验（`VendorFunc_Signatures_md5`）就是通过这个机制接入的。
+
+#### 6.3 擦除、编程、校验策略
+
+##### 6.3.1 `DownloadOptions`
+
+| 选项 | 作用 |
+| --- | --- |
+| `preverify` | 擦除前先比较，跳过已经匹配的扇区 |
+| `verify` | 编程后校验 |
+| `do_chip_erase` | 整片擦除（计划中只执行一次） |
+| `skip_erase` | 跳过擦除（芯片已被外部擦除） |
+| `keep_unwritten_bytes` | 擦除后恢复未写入的字节（fills） |
+| `disable_double_buffering` | 关闭双缓冲 |
+| `preferred_algos` | 覆盖默认算法选择 |
+| `dry_run` | 只生成计划，不写硬件 |
+| `ram_chunk_size` | RAM 下载分块大小 |
+| `progress` | 进度事件回调 |
+
+CLI 对应 `--preverify`、`--verify`、`--chip-erase`、`--restore-unwritten`、`--disable-double-buffering`、`--read-flasher-rtt`、`--prefer-flash-algorithm`、`--ram-chunk-size`。
+
+##### 6.3.2 计划生成
+
+`FlashLoader::prepare_plan`：
+
+1. 如果有 `DebugFlashSequence` 且它声明 `flashes_download`，则走 host-side 路径；
+2. 遍历所有 `NvmRegion`，跳过没有数据的区域（不跳过 alias，因为显式数据可能命中 alias）；
+3. 为每个区域选算法（`get_flash_algorithm_for_region`：范围匹配 + core 匹配 + preferred/default）；
+4. 按 `(算法名, core)` 合并区域，避免同一个算法重复加载；
+5. 生成 `FlashDownload` 步骤，最后追加 `RamDownload`（RAM 最后写，因为 NVM 烧录可能覆盖 RAM）。
+
+`initialize` 还会调整 `do_chip_erase`：
+
+- 如果某个 flasher 只能整片擦除，强制 chip erase；
+- 如果某个 flasher 不支持 chip erase，退回扇区擦除；
+- 为每个阶段（Fill/Erase/Program/Verify/Ram）创建进度条。
+
+##### 6.3.3 擦除
+
+- **芯片擦除**：优先用 `session.sequence_erase_all()`（调试序列提供的专用擦除），否则调用 FLM 的 `pc_erase_all`；计划中只执行一次，避免逐区域重复擦除。
+- **扇区擦除**：按 `FlashLayout.sectors` 逐个 `erase_sector`。
+- **alias 区域**：`erase_all` 跳过 `is_alias` 区域，避免误擦 option bytes/OTP。
+- **preverify**：`compare_and_prune` 运行 compare 链，按 `Match/Empty/Mismatch` 剪枝；全部匹配时直接返回，不擦不写。
+- **fills**：`restore_unwritten_bytes` 时，先读回未写区域（`pc_read` 或 core read），再在编程时写回；`Fill` 阶段有独立进度条。
+
+##### 6.3.4 编程
+
+- **单缓冲**：把页数据写入 `page_buffers[0]`，调用 `ProgramPage`，等待完成。
+- **双缓冲**：`page_buffers[0]`/`[1]` 交替使用；加载下一页时上一页正在写，传输和编程重叠，提升吞吐。
+- **压缩**：`transfer_encoding=Miniz` 时，`FlashEncoder` 生成压缩页，算法负责解压。
+- **页/扇区边界**：布局阶段已保证页对齐、扇区覆盖；`ProgramPage` 只接收完整页。
+
+##### 6.3.5 校验
+
+`verify` 有两层：
+
+- 编程过程中的 `verify=true`：`FlasherOps::program` 末尾调用 `CompareChain::for_algorithm(Purpose::Verify { ignore_fills: false })`，因为 fills 已经恢复，整页都应匹配；
+- 独立 `verify`：`CompareChain::for_algorithm(Purpose::Verify { ignore_fills: true })`，忽略 fills，只校验镜像数据。
+
+Compare 链按成本从低到高：
+
+1. **算法签名**（`VendorFunc_Signatures_md5`）：算法对一段范围算 MD5，host 只传范围、收签名；最便宜。
+2. **厂商 `flash_compare`**：`DebugSequence` 提供的专用比较方法（例如某些外部 Flash/特殊控制器）。
+3. **CMSIS `Verify`**：把期望数据传到 page buffer，调用 FLM 的 `pc_verify`；成功返回 `address+size`，失败返回出错地址。
+4. **`ReadFlash`**：用 FLM 的 `pc_read` 读回，再在 host 比较。
+5. **core 回读**：直接 `core.read` 读 Flash 内容，最慢但最通用。
+6. **`BlankCheck`**：在比较前判断扇区是否为空；空扇区若期望也为空则 `Match`，否则 `Empty`（只编程不擦除）。
+
+比较结果是 `Match` / `Mismatch` / `Empty`；`prune` 用它们删掉不必要的擦除/编程，并保持进度条最终填满。
+
+##### 6.3.6 RAM 下载与启动
+
+如果 ELF 的向量表在 RAM（`BootInfo::FromRam`）：
+
+- 先 reset/halt 相关 core；
+- 调用 `prepare_loading_to_ram`（调试序列钩子）；
+- 把数据写入 RAM，按 `ram_chunk_size` 分块；
+- 可选 `verify_ram` 回读；
+- NVM 先烧，RAM 最后写，避免 NVM 算法覆盖 RAM。
+
+`vector_table` 模块会从 ELF 里找 `.vector_table`、`__vector_table`、`__Vectors`、`__isr_vector`、`_vector_table`，并确认该地址确实有 staged 数据。`skip_reset_on_ram_boot` 用于 Zynq 这类“外部工具已经复位好、不想再 reset”的目标。
+
+#### 6.4 镜像格式：ELF、BIN、IHEX、UF2
+
+镜像格式是插件化的：
+
+```rust
+pub trait ImageFormat: Sync {
+    fn formats(&self) -> &[&str];
+    fn create_loader(&self, options: Option<Value>) -> Box<dyn ImageLoader>;
+}
+
+pub trait ImageLoader {
+    fn load(&self, flash_loader: &mut FlashLoader, session: &mut Session,
+            file: &mut dyn ImageReader) -> Result<(), FileDownloadError>;
+}
+```
+
+全局 `LOADERS` 表默认注册：
+
+| 格式 | 别名 | Loader | 要点 |
+| --- | --- | --- | --- |
+| ELF | `elf` | `ElfLoader` | 解析 `PT_LOAD` 段，按 section 过滤，物理地址写入；可发现向量表 |
+| BIN | `bin`、`binary` | `BinLoader` | `base_address` + `skip`；默认基地址 0 |
+| IHEX | `hex`、`ihex`、`intelhex` | `HexLoader` | 处理 Extended Segment/Linear Address |
+| UF2 | `uf2` | `Uf2Loader` | `uf2-decode` 转成连续数据；多 family 时警告并取第一段 |
+
+ELF 的细节：
+
+- 用 `object` 解析 32/64 位 ELF；
+- 只处理 `PT_LOAD` 段，且段内必须有匹配的 section；
+- `ElfOptions.skip_sections` 可以跳过指定 section；
+- 写入地址用 `p_paddr`（物理地址）；
+- 若没有可加载段，返回 `NoLoadableSegments`；
+- ARM 目标上会尝试找向量表，决定 RAM boot。
+
+镜像兼容性：`FlashLoader::load_image` 可以接收 `InstructionSet`，并用 `InstructionSet::is_compatible` 检查 Thumb2/A32/A64/RISC-V（含 C/F/E 扩展）/Xtensa 是否匹配目标 core。不匹配时返回 `IncompatibleImage`。
+
+插件格式：`probe-rs-espressif` 注册 `IdfLoaderFactory`，把 ESP IDF 的 bootloader/partition 镜像转换成 `FlashLoader` 数据；`ImageFormat` 的 `create_loader` 可以接收 YAML `options`，所以同一格式可以有不同参数。
+
+#### 6.5 host-side flashing
+
+有些芯片不适合“把 FLM 加载到 RAM 再执行”：
+
+- TI CC23xx/CC27xx 用 SACI 命令；
+- TI CC35xx 需要释放探针，交给 SimpleLink WiFi Toolbox 之类的外部工具；
+- 某些外部 Flash/控制器需要 host 直接发命令。
+
+`DebugFlashSequence` 就是为这些场景准备的、架构无关的接口：
+
+```rust
+pub trait DebugFlashSequence {
+    fn flashes_download(&self, session, loader, chip_erase) -> Result<bool, Error>;
+    fn prepare_flash(&self, session) -> Result<(), Error>;
+    fn erase_all(&self, session) -> Result<(), Error>;
+    fn erase_sector(&self, session, address) -> Result<(), Error>;
+    fn program(&self, session, address, data) -> Result<(), Error>;
+    fn program_image(&self, session, regions) -> Result<bool, Error>;
+    fn finish_flash(&self, session) -> Result<(), Error>;
+    fn supports_chip_erase(&self) -> bool;
+    fn supports_sector_erase(&self) -> bool;
+}
+```
+
+`HostSideFlasher` 的行为：
+
+- 不加载 RAM 算法，不做双缓冲；
+- 用算法 YAML 的 `FlashProperties` 生成布局（`region_flash_props` 把属性收窄到单个 NVM 区域，避免跨区域的“幽灵扇区”）；
+- `run_with_flash` 包住 `prepare_flash` / `finish_flash`；
+- 支持 `program_image` 整镜像编程；返回 `true` 时跳过逐页 `program`；
+- 支持 `supports_sector_erase=false` 时先整片擦除；
+- compare 链只用厂商 `flash_compare` + core 回读。
+
+host-side 路径与 RAM 算法路径共享同一套 `FlashLoader`/`FlashLayout`/`DownloadOptions`，只是执行器不同。这样 UI、进度、错误、校验策略都能复用。
+
+#### 6.6 失败模式、恢复与调试手段
+
+##### 6.6.1 常见错误
+
+| 错误 | 常见原因 |
+| --- | --- |
+| `NoFlashLoaderAlgorithmAttached` | 区域没有匹配算法（地址范围/core 不匹配） |
+| `MultipleDefaultFlashLoaderAlgorithms` / `MultiplePreferredAlgos` | 算法选择歧义 |
+| `NoSuitableNvm` | 数据地址不在任何可写 NVM 区域 |
+| `DataOverlaps` | 镜像自身地址重叠 |
+| `MissingRamAlgorithmField` | FLM YAML 缺 `instructions`/`pc_*`/`data_section_offset` |
+| `InvalidFlashAlgorithmLoadAddress` / `InvalidFlashAlgorithmStackSize` / `InvalidDataAddress` | RAM 放不下代码/数据/栈 |
+| `NoRamDefined` / `NoNvmCoreAccess` | 目标描述缺 RAM 或 core 访问声明 |
+| `FlashAlgorithmNotLoaded` | 算法写入 RAM 后回读不一致 |
+| `StackOverflowDetected` | FLM 栈太小 |
+| `RoutineCallFailed` | FLM 返回非 0 错误码 |
+| `EraseFailed` / `PageWrite` / `ChipEraseFailed` / `FlashReadFailed` | 具体擦除/编程/读取失败 |
+| `UnexpectedCoreStatus` / `Timeout` | core 进入 LockedUp 或算法超时 |
+| `Verify` | 校验不匹配 |
+
+##### 6.6.2 调试手段
+
+- `--read-flasher-rtt`：读取 FLM 自己通过 RTT 输出的日志（要求 YAML 有 `rtt_location`）；
+- 库层 `DownloadOptions::dry_run`：只生成布局，不碰硬件；
+- `--flash-layout <file.svg>`：把布局画成 SVG，检查擦除/编程范围；
+- `probe-rs verify`：单独跑校验，不重新烧录；
+- `probe-rs info`：确认目标、内存映射、算法；
+- `RUST_LOG=probe_rs::flashing=debug` / `--log-file`：看算法选择、页/扇区、错误码；
+- `FlashProgress` 的 `ProgressEvent`：Fill/Erase/Program/Verify/Ram 分阶段进度，失败时能看出卡在哪一阶段。
+
+##### 6.6.3 恢复建议
+
+- **算法加载失败**：检查 RAM 区域、`load_address`、`stack_size`、`data_section_offset`；必要时用 `--prefer-flash-algorithm` 换一个算法。
+- **编程超时**：先 `--disable-double-buffering`；再降速（`--speed`）；必要时 `--chip-erase` 或 `--restore-unwritten`。
+- **校验失败**：确认 `--verify` 与算法 `pc_verify`/`pc_read` 的语义；检查 fills、ECC、写保护。
+- **芯片被锁**：需要 `Permissions::allow_erase_all()` 或对应 CLI 选项，解锁可能触发全片擦除；`MissingPermissions` 是保护机制，不是 bug。
+- **目标描述问题**：用 `target-gen reformat` 检查 YAML；对照 `probe-rs info` 的 ROM table/内存映射；必要时换成外部 YAML（`--chip-description-path`）。
+- **镜像格式问题**：确认 `--format`、`base_address`、`skip`、ELF 的 `PT_LOAD`/section；BIN 默认基地址 0 可能不是启动地址。
+
+#### 6.7 本章小结
+
+- 烧录被拆成“加载镜像 → 构建布局 → 生成计划 → 执行/校验”四段，`FlashLoader`/`FlashBuilder`/`FlashLayout` 是数据层，`Flasher`/`HostSideFlasher` 是执行层。
+- FLM 算法是位置无关的 RAM blob：probe-rs 负责 header、代码/数据/栈/页缓冲布局、寄存器传参、返回陷阱、超时、栈溢出和 RTT。
+- 擦除/编程/校验策略由 `DownloadOptions` 控制；`preverify` + `prune`、`BlankCheck`、签名校验、CMSIS Verify、ReadFlash、core 回读构成一条成本递增的校验链。
+- 镜像格式是插件化的；ELF/BIN/IHEX/UF2 是内置，ESP IDF 等通过 `ImageFormat` 追加；ELF 还会发现向量表以支持 RAM boot。
+- host-side flashing 为不能在 RAM 跑 FLM 的芯片提供了另一条路径，但复用同一套布局、进度和校验框架。
+- 失败模式大多能归因到“算法/YAML/RAM 布局/权限/时序”五类；日志、RTT、布局 SVG 和分阶段进度是最有效的排查手段。
+
+这些设计的代价是：FLM 是二进制黑盒，YAML 的 memory map/算法参数一旦有误，错误往往在很晚才暴露；双缓冲、压缩传输、fills 等优化也增加了状态组合。下一章将进入调试信息与调试器，看 `probe-rs-debug` 如何在 `Core` 之上构建 DWARF 栈展开、变量渲染和 DAP。
 
 ### 第 7 章 会话、内核与内存
 
-- 7.1 attach 全流程
-- 7.2 halt、run、step、断点、异常捕获
-- 7.3 寄存器与内存访问
-- 7.4 多核与 memory port
-- 7.5 core dump
-- 7.6 本章小结
+#### 7.1 attach 全流程
+
+##### 7.1.1 三级所有权
+
+```mermaid
+flowchart LR
+    P[Probe<br/>打开后的探针] -->|attach 消费| S[Session<br/>长期句柄]
+    S -->|core(index) 借用| C[Core 视图<br/>短生命周期]
+    C -->|drop| S
+    S -->|Drop| P2[清理断点 + debug_core_stop]
+```
+
+三个类型的职责：
+
+| 类型 | 所有权 | 生命周期 | 关键职责 |
+| --- | --- | --- | --- |
+| `Probe` | 拥有 `Box<dyn DebugProbe>` | 从打开到 attach | 探针选择、速度、协议 |
+| `Session` | 拥有 `Target`、`ArchitectureInterface`、`Vec<CombinedCoreState>` | 整个调试会话 | 目标解析、调试端口、每核状态、trace sink |
+| `Core<'_>` | 借用 `Session` | 一次操作 | halt/run/step、寄存器、断点、内存 |
+
+`Session` 的字段很能说明问题：
+
+```rust
+pub struct Session {
+    target: Target,
+    interfaces: ArchitectureInterface,
+    cores: Vec<CombinedCoreState>,
+    configured_trace_sink: Option<TraceSink>,
+    memory_map_detected: bool,
+}
+```
+
+`Core` 不持有这些状态，它只是 `Session` 的一个视图：
+
+```rust
+pub struct Core<'probe> {
+    id: usize,
+    name: &'probe str,
+    target: &'probe Target,
+    inner: Box<dyn CoreInterface + 'probe>,
+}
+```
+
+所以库文档反复强调：**不要把 `Core` 长期存起来**。用完就 drop，让其他使用者（另一个线程、GDB、RTT）能重新借用 `Session`。
+
+##### 7.1.2 会话级 attach
+
+入口有三条：
+
+- `Session::auto_attach(target, SessionConfig)`：自动选第一个探针；
+- `Probe::attach(target, permissions)`：用已打开的探针；
+- `Probe::attach_under_reset(...)`：connect-under-reset。
+
+`SessionConfig` 只包含三项：`permissions`、`speed`、`protocol`。`Permissions` 目前只有一个开关 `erase_all`，用于“解锁可能触发全片擦除”的危险操作。
+
+`Session::new` 做的是会话级工作：
+
+1. **解析目标**：`TargetSelector::Unspecified` 走 `Registry`；`Auto` 走自动识别；`Specified` 直接用调用方给的 `Target`。
+2. **选择接口路径**：
+   - ARM DAP：`attach_arm_debug_interface`；
+   - JTAG：`attach_jtag`（RISC-V / Xtensa）。
+3. **ARM 路径**：`probe.attach_to_unspecified()` → 选 DP → `debug_device_unlock`（受 `Permissions` 控制）→ 可选 reset catch / reset deassert → 为每个 core 打开调试 → 构建 `ArmCommunicationInterface`，必要时构造 `ArmWithRiscv`。
+4. **JTAG 路径**：扫描链、TAP 选择、`RiscvInterfaceBuilder` 或 `XtensaCommunicationInterface`，并执行 `on_connect` 序列。
+5. **保存每核状态**：`CombinedCoreState { core_state, specific_state, id }`，之后 `Session::core()` 复用。
+
+这里的关键是：**会话级 attach 只建立“到目标的通道”和“每核的通用状态”，并不返回任何 `Core`**。真正的内核 attach（调试序列的 `on_attach`、memory interface 绑定）发生在 `Session::core()`。
+
+##### 7.1.3 内核级 attach
+
+```rust
+let mut core = session.core(0)?;
+```
+
+`Session::core(index)` 做三件事：
+
+1. 取出 `cores[index]`；
+2. 调用 `ArchitectureInterface::attach(&mut target, &mut combined_state)`；
+3. 由 `CombinedCoreState` 分派到 `attach_arm`/`attach_riscv`/`attach_xtensa`，构造 `Core` 视图。
+
+`CombinedCoreState` 同时保存：
+
+- `CoreState`：通用状态（core 类型、访问选项、当前 status 等）；
+- `SpecificCoreState`：架构特定状态（Cortex-M/A/R、RISC-V、Xtensa）；
+- `id`。
+
+每次 `Session::core()` 都会经过架构 attach 路径并构造一个新的 `Core` 视图；内核状态仍留在 `Session.cores`。这就是“视图短命、状态长命”的设计。
+
+##### 7.1.4 会话结束
+
+`Session` 的 `Drop` 会做清理：
+
+1. `clear_all_hw_breakpoints()`：清掉所有核的硬件断点（包括不是 probe-rs 设置的）；
+2. 对每个可访问的 core 调用 `debug_core_stop()`；
+3. 失败只记录 warning，不阻止析构。
+
+这样即使调用方忘了清理，下一次会话也不会继承旧的断点/调试状态。
+
+#### 7.2 halt、run、step、断点、异常捕获
+
+##### 7.2.1 状态模型
+
+`CoreStatus` 是内核状态的总入口：
+
+| 状态 | 含义 |
+| --- | --- |
+| `Running` | 正在运行 |
+| `Halted(HaltReason)` | 已停止，附带原因 |
+| `LockedUp` | 通常来自 Cortex-M 的 lockup |
+| `Sleeping` | 睡眠/低功耗 |
+| `Unknown` | 刚创建、尚未查询 |
+
+`HaltReason`：
+
+| 原因 | 含义 |
+| --- | --- |
+| `Breakpoint(BreakpointCause)` | 断点，cause 可以是 Hardware/Software/Unknown/Semihosting |
+| `Exception` | 异常/中断 |
+| `Watchpoint` | 数据观察点 |
+| `Step` | 单步完成 |
+| `Request` | 调试器请求停止 |
+| `External` | 外部停止请求 |
+| `Multiple` | 多个原因同时成立（例如单步恰好踩到断点） |
+| `Unknown` | 无法判断 |
+
+`BreakpointCause::Semihosting(SemihostingCommand)` 把“目标请求主机做 I/O”编码进停止原因；半主机处理见第 8 章。
+
+`halt()`/`step()`/`reset_and_halt()` 返回 `CoreInformation { pc }`，其中 `pc` 是停止时的程序计数器；`status()` 只返回状态，不保证带 PC。
+
+##### 7.2.2 运行控制
+
+| 方法 | 行为 |
+| --- | --- |
+| `halt(timeout)` | 请求停止并等待，超时返回 `Core(Error::Timeout)` |
+| `run()` | 继续执行 |
+| `step()` | 单步一条指令后停止 |
+| `reset()` | 复位后继续运行 |
+| `reset_and_halt(timeout)` | 复位后立即停止 |
+| `wait_for_core_halted(timeout)` | 等待停止，不主动发请求 |
+| `core_halted()` | 查询是否已停止 |
+
+`step()` 的“一条指令”是架构相关的：ARM 用调试单步位，RISC-V 用 step 位，Xtensa 需要识别 `waiti` 和指令宽度（见第 4 章）。返回值里的 `pc` 是下一步的入口。
+
+##### 7.2.3 硬件断点
+
+probe-rs 的 `Core` API **只管理硬件断点**：
+
+```rust
+let units = core.available_breakpoint_units()?;
+core.set_hw_breakpoint(0x0800_0100)?;
+core.clear_hw_breakpoint(0x0800_0100)?;
+core.clear_all_hw_breakpoints()?;
+```
+
+- `available_breakpoint_units()` 返回可用的比较器数量；
+- `set_hw_breakpoint(address)` 先查是否已存在，否则找第一个空单元；第一次设置时会 `enable_breakpoints(true)`；
+- `set_hw_breakpoint_unit(index, address)` 允许指定比较器；
+- `clear_hw_breakpoint(address)` 找不到时返回 `BreakpointError::NotFound`；
+- 没有空单元时返回 `Error::Other("No available hardware breakpoints")`。
+
+软件断点（写 `BKPT` 指令）不在这一层实现。当前 DAP/GDB 前端也主要走硬件断点；`BreakpointCause::Software` 只用于报告“停止原因是目标自己执行了断点指令”（例如半主机/调试桩）。
+
+##### 7.2.4 向量捕获与 reset catch
+
+`VectorCatchCondition` 描述“哪些异常/复位要停下来”：
+
+| 条件 | 含义 |
+| --- | --- |
+| `HardFault` | 硬件错误 |
+| `CoreReset` | 内核复位 |
+| `SecureFault` | 安全错误（ARMv8-M） |
+| `All` | 所有异常 |
+| `Svc` | SVC（ARMv7-A/R） |
+| `Hlt` | HLT（ARMv7-A/R） |
+
+`Core::enable_vector_catch(condition)` / `disable_vector_catch(condition)` 打开/关闭。默认实现返回 `NotImplemented`，目前只有 ARM 的 Cortex-M/A/R 实现；RISC-V/Xtensa 不走这套。
+
+`reset_catch_set`/`reset_catch_clear` 是 `pub(crate)`，由 `Session` 在 connect-under-reset 时使用：先设 reset catch，释放复位，等内核停在复位向量，再清掉。
+
+#### 7.3 寄存器与内存访问
+
+##### 7.3.1 寄存器模型
+
+`CoreRegisters` 是一组静态寄存器描述，按 `CoreType` + FPU + 指令集选择：
+
+- Cortex-M：`CORTEX_M_CORE_REGISTERS` / `CORTEX_M_WITH_FP_CORE_REGISTERS`；
+- Cortex-A/R：AArch32（16/32 个 FP 寄存器）或 AArch64；
+- RISC-V：RV32/RV32E/RV64，带/不带 FPU；
+- Xtensa：带/不带 FPU。
+
+每个 `CoreRegister` 包含：
+
+| 字段 | 作用 |
+| --- | --- |
+| `id: RegisterId` | 架构内编号（`u16`） |
+| `name` | 架构名（`r0`、`x1`、`a0`…） |
+| `roles` | `RegisterRole` 列表（PC/SP/FP/LR/Argument/Return/…） |
+| `dwarf_id` | DWARF 寄存器号（调试信息用） |
+| `data_type` | `UnsignedInteger(bits)` / `FloatingPoint(bits)` |
+
+`CoreRegisters` 提供：
+
+- `all_registers()` / `core_registers()`（后者排除 FPU）；
+- `core_register(index)` / `argument_register(index)` / `result_register(index)`；
+- `pc()` / `msp()` / `psp()` / `psr()` 等按 role 查找。
+
+`RegisterValue` 是 `U32` / `U64` / `U128` 三选一；`read_core_reg<T>` 用 `TryInto` 做窄化检查，`write_core_reg` 用 `Into<RegisterValue>`。
+
+`Core` 还提供：
+
+- `instruction_set()`：当前运行模式（Thumb2/A32/A64/RISC-V/Xtensa），必须在 halted 时查；
+- `fpu_support()` / `floating_point_register_count()`：运行时决定寄存器文件；
+- `is_64_bit()` / `endianness()`；
+- `spill_registers()`：Xtensa 的窗口寄存器需要先 spill 才能读全（其他架构默认 no-op）。
+
+##### 7.3.2 内存模型
+
+`MemoryInterface` 是最基础的读写 trait：
+
+```rust
+pub trait MemoryInterface<ERR = Error> {
+    fn read_8(&mut self, address: u64, data: &mut [u8]) -> Result<(), ERR>;
+    fn read_16(...); fn read_32(...); fn read_64(...);
+    fn write_8(...); fn write_16(...); fn write_32(...); fn write_64(...);
+    fn supports_8bit_transfers(&self) -> Result<bool, ERR>;
+    fn supports_native_64bit_access(&mut self) -> bool;
+    fn flush(&mut self) -> Result<(), ERR>;
+    // ...
+}
+```
+
+默认的 `read`/`write` 会处理对齐：
+
+- 地址不是 4 字节对齐时，先用 8 位读写处理头部/尾部；
+- 若目标不支持 8 位传输，返回 `MemoryNotAligned { alignment: 4 }`；
+- 中间部分用 32 位批量读写；
+- `write_mem_32bit`/`write_mem_64bit` 提供更高带宽的字节接口。
+
+`Operation`/`OperationKind` 支持把多次读写批量提交：
+
+```rust
+let mut ops = [
+    Operation::new(0x2000_0000, OperationKind::Read32(&mut buf)),
+    Operation::new(0x2000_0100, OperationKind::Write8(&data)),
+];
+core.execute_memory_operations(&mut ops);
+```
+
+默认实现按顺序执行，遇到错误停止；架构/探针可以覆盖以获得更高的批量效率。
+
+`Core` 通过 `CoreMemoryInterface` 实现 `MemoryInterface`；`MemoryAccessPort` 也实现它。区别是：
+
+- `Core` 的访问通常经过内核的 AHB-AP/系统总线；
+- `MemoryAccessPort` 直接走 AP，不依赖内核状态，适合 RTT/内存窥探。
+
+##### 7.3.3 内存映射寄存器
+
+`MemoryMappedRegister` 是给外设/调试组件用的轻量 trait：把 `u32` 值映射到某个地址，`get_mmio_address` / `get_mmio_address_from_base` 计算地址。CoreSight 组件、Cortex-M 的 DHCSR/DEMCR 等都用它。
+
+#### 7.4 多核与 memory port
+
+##### 7.4.1 多核模型
+
+`Session.cores` 是一个 `Vec<CombinedCoreState>`，每个元素对应一个内核。`Session::core(index)` 按索引取；`Target::core_index_by_name` / `core_index_by_address` 提供名字/地址到索引的映射。
+
+多核的困难在于“所有核必须一起停下来才能安全操作”。`Session::halted_access` 提供了这个原语：
+
+```rust
+let result = session.halted_access(|session| {
+    // 所有核现在都 halted
+    // 可以安全地读内存、设置断点、dump
+    Ok(())
+})?;
+```
+
+行为：
+
+1. 遍历所有核；已停止的跳过，运行中的 `halt()` 并记录；
+2. 执行闭包；
+3. 只把“原本运行”的核重新 `run()`；
+4. `CoreDisabled` 的核跳过，不阻塞其他核。
+
+`Session::resume_all_cores` 和 `Session::clear_all_hw_breakpoints` 也基于同样的遍历逻辑。
+
+##### 7.4.2 架构约束
+
+`Target::architecture()` 断言目标里所有核同架构；唯一的例外是 `ArmWithRiscv`：
+
+- RP2350 这类芯片用 ARM DAP，但 RISC-V 核挂在 memory-AP 后面；
+- `Session::architecture()` 对 `ArmWithRiscv` 返回**第一个核**的架构，这样 RISC-V-only 目标不会误报为 ARM。
+
+`CoreDisabled` 是常见情况：某些核在低功耗/安全状态下不可访问。`Session::core` 会把 `ArmError::CoreDisabled`/`XtensaError::CoreDisabled`/`RiscvError::HartUnavailable` 统一翻译成 `Error::CoreDisabled(index)`，调用方可以跳过。
+
+##### 7.4.3 memory port
+
+`MemoryAccessPort` 是“不经过 core 的内存访问句柄”：
+
+```rust
+let mut port = session.memory_access_port(0)?;
+port.read_32(0x2000_0000, &mut buf)?;
+```
+
+它的特点：
+
+- 借用 `Session`，是临时句柄；用完要 drop，否则其他使用者拿不到 `Session`；
+- 底层可以是 `ArmMemoryInterface`，也可以是 `Core`（`new_for_core`）；
+- 主要用于 RTT：`RttTarget::for_memory_port` 可以用 memory port 的 RAM 区域，而不依赖某个核；
+- 目前 `Session::memory_access_port` 只对 ARM 实现；JTAG（RISC-V/Xtensa）返回 `NotImplemented`。
+
+##### 7.4.4 Session 的共享方式
+
+库文档建议多线程共享 `Session` 时用 `Arc<FairMutex<Session>>`，每个线程在任务之间让出。probe-rs-tools 选择了另一条路：把 `Session` 关在 RPC server 里，前端通过 `RpcClient` 串行访问。两者本质相同——**同一时刻只有一个 `Core`/`MemoryAccessPort` 借用者**。
+
+#### 7.5 core dump
+
+`CoreDump` 是内核状态的快照：
+
+```rust
+pub struct CoreDump {
+    pub registers: HashMap<RegisterId, RegisterValue>,
+    pub data: Vec<(Range<u64>, Vec<u8>)>,
+    pub instruction_set: InstructionSet,
+    pub supports_native_64bit_access: bool,
+    pub core_type: CoreType,
+    pub fpu_support: bool,
+    pub floating_point_register_count: Option<usize>,
+}
+```
+
+`CoreDump::dump_core(core, ranges)`：
+
+1. `core.spill_registers()`（Xtensa 窗口寄存器需要）；
+2. 遍历 `all_registers()`，逐个 `read_core_reg`；读不到的寄存器只记 debug 日志并跳过；
+3. 按给定 `ranges` 读内存；
+4. 记录 instruction set、core type、64 位支持、FPU 信息。
+
+持久化：
+
+- `store(path)`：用 `rmp-serde`（MessagePack）写文件；
+- `load(path)` / `load_raw(data)`：先尝试按 ELF core 解析（ELF32/ELF64），失败再按 MessagePack 解析；
+- ELF core 支持：PT_NOTE 里的寄存器 + PT_LOAD 里的内存，按 `elf.architecture()` 选择 RISC-V/Xtensa/ARM 的寄存器映射。
+
+用途：
+
+- DAP 的 REPL `dump` 命令；
+- `probe-rs profile` 的调用栈回溯测试（`*.coredump` / `*_coredump.elf`）；
+- 离线分析/问题复现：把现场 dump 回来，不需要重新连目标。
+
+`coredump` feature 控制整个模块；`CoreDumpError` 区分文件读写、编码/解码、ELF 解析、架构不支持等。
+
+#### 7.6 本章小结
+
+- `Probe → Session → Core` 的所有权模型决定了 API 的用法：`Session` 是长期句柄，`Core` 是短借用；Drop 时统一清理断点和调试状态。
+- attach 分会话级和内核级：`Session::new` 建通道/状态，`Session::core()` 才构造具体内核视图。
+- 内核控制以 `CoreStatus`/`HaltReason` 表达；硬件断点、向量捕获、reset catch 各有架构实现；软件断点不在 `Core` 层。
+- 寄存器是 `CoreRegisters` + `RegisterId` + `RegisterValue` 的强类型模型；内存是 `MemoryInterface` 多宽度读写 + `Operation` 批量。
+- 多核用 `halted_access` 协调；memory port 提供不经过 core 的访问路径；`CoreDump` 把寄存器和内存变成可持久化快照。
+
+这些抽象让 DAP、GDB、RTT、烧录、profiling 都能复用同一个 `Session`/`Core`，但也要求调用方遵守“短借用、及时 drop、不要跨线程长期持有 Core”的规则。下一章进入 RTT 与半主机，看运行中的目标如何在不停止内核的情况下输出日志、接收输入。
 
 ## 第三部分 调试与可观测性
 
