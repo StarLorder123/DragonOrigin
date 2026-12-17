@@ -2486,26 +2486,974 @@ pub struct CoreDump {
 
 ### 第 8 章 RTT 与半主机
 
-- 8.1 RTT 协议：控制块、通道描述符、环形缓冲、32/64 位指针
-- 8.2 通道、缓冲区、窗口三个概念的区别
-- 8.3 probe-rs 的 RTT 实现：符号发现、RAM 扫描、读写指针、清理
-- 8.4 工具链呈现：probe-rs run、cargo-embed TUI、VSCode DAP 窗口、RPC topic
-- 8.5 半主机：BKPT/SVC/HLT、RISC-V 序列、SYS_* 命令、文件映射、exit code
-- 8.6 与 embedded-test 的集成
-- 8.7 常见坑：attach 时序、Cache、BlockIfFull、多任务写同一通道、低功耗
-- 8.8 OS 可视化现状：FreeRTOS 无、Zephyr 仅日志、SystemView 无
-- 8.9 本章小结
+#### 8.1 RTT 协议：控制块、通道描述符、环形缓冲
+
+RTT（Real Time Transfer）不是总线协议，而是一段**约定好布局的共享内存**：
+
+```text
+目标 RAM
+┌──────────────────────────────┐
+│ _SEGGER_RTT 控制块            │
+│  "SEGGER RTT\0..."           │
+│  max_up_channels             │
+│  max_down_channels           │
+├──────────────────────────────┤
+│ up channel 0 描述符           │
+│   name_ptr, buffer_ptr        │
+│   size, write, read, flags    │
+├──────────────────────────────┤
+│ up channel 1 描述符           │
+│ ...                          │
+├──────────────────────────────┤
+│ down channel 0 描述符         │
+│ ...                          │
+├──────────────────────────────┤
+│ 各通道的环形缓冲（独立地址）   │
+└──────────────────────────────┘
+```
+
+##### 8.1.1 控制块与通道描述符
+
+控制块头部的关键字段：
+
+| 字段 | 大小 | 作用 |
+| --- | --- | --- |
+| `id` | 16 字节 | `"SEGGER RTT\0\0\0\0\0\0"`，扫描和校验的锚点 |
+| `max_up_channels` | 4 字节 | up 通道描述符数量上限 |
+| `max_down_channels` | 4 字节 | down 通道描述符数量上限 |
+
+每个通道描述符（`RttChannelBufferInner<T>`）的字段顺序是固定的：
+
+```rust
+struct RttChannelBufferInner<T> {
+    standard_name_pointer: T, // 可选，指向 NUL 结尾的通道名
+    buffer_start_pointer: T,  // 环形缓冲在目标 RAM 的地址
+    size_of_buffer: u32,      // 缓冲大小；实际可用容量是 size-1
+    write_offset: u32,        // 目标写入位置
+    read_offset: u32,         // 主机读取位置
+    flags: u32,               // 低 2 位是 ChannelMode
+}
+```
+
+`T` 是 `u32` 或 `u64`；控制块头部的 `max_*_channels` 仍是 `u32`。因此：
+
+- 32 位目标：描述符 6 个字段都是 4 字节，描述符大小 24 字节；
+- 64 位目标：两个指针是 8 字节，其余是 4 字节，描述符大小 32 字节；
+- 缓冲区大小、读写偏移、标志始终是 32 位。
+
+`RttTarget` 保存 `is_64_bit` 和 `memory_regions`，用于选择指针宽度和验证缓冲区是否落在可访问 RAM 中。
+
+##### 8.1.2 环形缓冲的读写协议
+
+up 通道（target → host）：
+
+1. 目标把数据写到 `buffer_start_pointer + write_offset`；
+2. **先写数据，再推进 `write_offset`**；
+3. 主机读取 `write_offset` 和 `read_offset`，只读取 `[read, write)` 之间的字节；
+4. 主机读完后**推进 `read_offset`**，表示数据已被消费。
+
+down 通道（host → target）是镜像过程：
+
+1. 主机检查 `[write, read)` 的空闲空间；
+2. 写入数据；
+3. 推进 `write_offset`；
+4. 目标读取并推进 `read_offset`。
+
+环形缓冲的“满”和“空”不能只靠读写指针区分，所以可用容量是 `size - 1`；这也是文档反复强调“buffer size 比实际容量大一字节”的原因。
+
+`ChannelMode`：
+
+| 值 | 模式 | 目标侧语义 |
+| --- | --- | --- |
+| 0 | `NoBlockSkip` | 整条写不进去就跳过 |
+| 1 | `NoBlockTrim` | 能写多少写多少，丢弃尾部 |
+| 2 | `BlockIfFull` | 缓冲满时原地等待 |
+
+`BlockIfFull` 对实时性有风险：如果目标在临界区里写 RTT，而主机没有及时读取，目标会卡在临界区；这也是 probe-rs 工具把默认模式设为 `BlockIfFull`、同时允许 `--rtt-channel-mode` 覆盖的原因。
+
+##### 8.1.3 主机侧读取算法
+
+以 probe-rs 的 `UpChannel::read` 为例：
+
+1. 调用 `read_pointers` 读 `write_offset`/`read_offset`，并检查两者都小于 `size_of_buffer`；
+2. 如果上次读完后保存的 `last_read_ptr` 与目标当前 `read_offset` 不同，说明有别的消费者/目标侧改动，返回 `ReadPointerChanged`；
+3. 计算 `[read, write)` 的可读范围；因为环形缓冲可能回绕，最多读两段连续区间；
+4. 把读取和 `read_offset` 回写放进 `Operation` 批量操作；
+5. 读取成功后才更新 `last_read_ptr`。
+
+`peek` 与 `read` 使用同一套逻辑，只是不推进 `read_offset`；`DownChannel::write` 也是按两段连续空闲区间写入，然后回写 `write_offset`，返回实际写入的字节数（可能短写）。
+
+RTT 假定**单生产者/单消费者**的指针更新顺序，不使用原子 CAS 或锁；目标 RTOS/库需要在多任务写同一通道时自己加临界区。主机侧如果同时有两个消费者，`ReadPointerChanged` 就是保护机制——它不是银弹，但能避免静默丢数据。
+
+#### 8.2 通道、缓冲区、窗口：三个概念的区别
+
+这是使用 RTT 时最容易混淆的地方：
+
+| 概念 | 位置 | 含义 |
+| --- | --- | --- |
+| **通道（channel）** | 目标控制块里的描述符 | 一条逻辑流，有编号、名称、模式和方向；up/down 各自编号 |
+| **缓冲区（buffer）** | 目标 RAM | 通道对应的环形字节数组；大小在描述符中，指针必须可达 |
+| **窗口（window）** | 主机 UI | 一个显示/输入面板，例如 VSCode 的 RTT Output、`cargo-embed` 的标签页、终端里的通道前缀 |
+
+因此：
+
+- “RTT 窗口”不是目标端的对象，也没有对应的寄存器；它只是主机决定“要不要展示这个通道”。
+- 一个通道可以没有窗口（不被轮询）；一个窗口也可以显示多个通道（终端里的多通道输出）。
+- DAP 的 RTT 窗口打开前，**不会轮询该通道**；这是为了避免目标侧缓冲被提前消费，导致窗口打开后看不到历史数据。
+- 通道名（如 `defmt`、`Terminal`）是目标端描述符里的字符串；窗口名是主机配置/UI 的显示名，两者可以不同。
+
+#### 8.3 probe-rs 的 RTT 实现
+
+##### 8.3.1 定位控制块
+
+probe-rs 支持三种定位方式：
+
+| `ScanRegion` | 行为 |
+| --- | --- |
+| `Exact(addr)` | 直接在给定地址读取控制块 |
+| `Ranges(Vec<Range>)` | 在给定范围内按 16 字节 magic 搜索 |
+| `Ram` | 扫描目标所有非 alias 的 RAM 区域 |
+
+核心库的 `ScanRegion::default()` 是 `Ram`。但 CLI 更保守：`parse_metadata` 会先尝试从 ELF 里找 `_SEGGER_RTT` 符号：
+
+- 找到符号 → `ScanRegion::Exact(addr)`；
+- 没找到、命令行也没给 `--scan-region` → `ScanRegion::Ranges(vec![])`，不扫描也不轮询；
+- `--scan-region ram` → 扫描整个 RAM；
+- `--scan-region 0x20000000` → 精确地址；
+- `--scan-region 0x20000000..0x20008000` → 范围扫描。
+
+DAP 配置里的 `rttScanRegion` 也映射到同一套类型。这个差异很关键：**库默认扫描 RAM，工具默认依赖 ELF 符号或显式区域**，因为在大 RAM 上全量扫描很慢。
+
+扫描流程：
+
+1. 遍历 `ScanRegion` 展开后的范围；
+2. 逐段 `memory.read` 读入缓冲；
+3. 用 `windows(16).position(|w| w == RTT_ID)` 找 magic；
+4. 每个范围最多取第一个匹配；最终如果有多个命中，返回 `MultipleControlBlocksFound`；
+5. 没有命中返回 `ControlBlockNotFound`。
+
+`Rtt::attach_at` 在定位后做完整验证：
+
+- 头部 16 字节必须是 magic；
+- `max_up_channels`/`max_down_channels` 不得超过 255（保守 sanity check）；
+- 读取整个描述符表，逐个构造 `Channel`；
+- 每个通道的 `buffer_start_pointer..+size` 必须完整落在合并后的 RAM 区域中，否则 `BufferNotReachable`；
+- `read_offset`/`write_offset` 必须小于 `size_of_buffer`，否则 `ControlBlockCorrupted`；
+- 名称指针非空时读取 C 字符串，最多 128 字节；
+- `flags` 的低 2 位必须能解析成 `ChannelMode`；
+- `buffer_start_pointer == 0` 表示通道未使用，会被跳过并记录 warning；指针越界/缓冲区不可达则整次 attach 返回 `BufferNotReachable`，不会静默跳过。
+
+`RttTarget` 可以来自 `Core`，也可以来自 memory port；后者的 `memory_regions` 只包含该 port 可达的区域，`is_64_bit` 由调用方传入。
+
+##### 8.3.2 读写与错误处理
+
+- `Rtt::up_channel(n)` / `down_channel(n)` 按编号取通道；
+- `UpChannel::read` 消费数据，`peek` 不消费；
+- `DownChannel::write` 返回实际写入量，可能小于输入长度；
+- `UpChannel::mode` / `set_mode` 读写 flags；
+- `Rtt::find_control_block`、`attach_region`、`attach`、`try_attach_to_rtt` 提供不同粒度的入口；
+- `try_attach_to_rtt` 每 50ms 重试，直到超时；`NoControlBlockLocation` 立即失败（因为没有可扫描区域）。
+
+`RttClient`（probe-rs-tools）在此之上增加了：
+
+- 记录控制块地址，目标初始化 RTT 后再次尝试；
+- 发现 `ControlBlockCorrupted` 或 `ReadPointerChanged` 时丢弃连接并重新 attach；
+- `configure_from_loader`：如果加载器会写到控制块地址，则禁止清空 magic；
+- `memory_port`：优先选择一个能同时覆盖控制块和所有缓冲区的 memory port，否则退回 core，并警告“通过 core 轮询可能会 halt 目标”；
+- `configure`：按配置设置通道 mode；`defmt` 通道在没有显式配置时强制 `BlockIfFull`；
+- `clean_up`：恢复被修改过的通道 mode。
+
+##### 8.3.3 清理陈旧控制块
+
+目标复位后，RAM 里可能残留上一次运行的 `_SEGGER_RTT` 头部，`Rtt::attach` 会误以为 RTT 已经初始化。probe-rs 用 `clear_control_block` 处理：
+
+- `ScanRegion::Exact(addr)`：清掉完整头部（16 字节 magic + 两个通道计数字段）；
+- `Ranges`/`Ram`：只清掉扫描到的 magic 16 字节；
+- 找不到控制块时视为成功；
+- 调用时机必须在**core halted、reset 之前**。
+
+`RttClient::configure_from_loader` 是配套的“不要误清”逻辑：如果程序本身就是把 RTT 控制块作为静态数据烧到这个地址（例如 `defmt_rtt` 的静态 header），加载器会负责写入它，此时不应在烧录前清空；否则会出现“烧完反而找不到控制块”。
+
+#### 8.4 工具链呈现
+
+##### 8.4.1 `probe-rs run` / `attach`
+
+`probe-rs run` 把 RTT 作为监控输出的一部分：
+
+- `parse_metadata` 从 ELF 读取 defmt 表、Zephyr 日志字典、`_SEGGER_RTT` 地址；
+- 创建 `RttClient`，传给烧录流程（用于清空/保留控制块）和监控流程；
+- `TargetOutput` 统一管理 RTT、半主机、串口输出；
+- 每个 up 通道有独立解码器：defmt 通道用 defmt decoder，Zephyr 日志通道用字典解码器，其余自动检测文本/二进制；
+- 多通道时每行带 `[channel-name]` 前缀；可选择 `--rtt-up-channels`、`--rtt-channel-mode`、`--rtt-down-channel`、`--scan-region`；
+- `--target-output-file` 可以把指定通道重定向到文件；
+- `--list-rtt` 只列出通道然后退出；
+- `--log-format` 控制 defmt 输出格式，`--no-timestamps` 关闭时间戳。
+
+`probe-rs attach` 用于已经运行的目标：不烧录，直接 attach 后读取 RTT。它和 `run` 共享同一套 `TargetOutput` 与解码器。
+
+RTT 的 CLI 输出不是“逐字节打印”，而是按通道读取、缓冲、解码，再按文本/二进制格式转发；因此 `TargetOutput` 里既有“原始数据”通道，也有 defmt/Zephyr 这类语义解码通道。
+
+##### 8.4.2 `cargo-embed` 的 TUI（rttui）
+
+`cargo-embed` 使用 `rttui` 做交互式界面：
+
+- 每个 up 通道默认一个标签页，可在配置中隐藏/改名；
+- 标签页可绑定一个 down 通道作为输入框；
+- 输入写入是异步的，目标缓冲满时保留 pending，目标接收后再继续 flush；
+- 每个 up 通道可以同时发布到 TCP socket；
+- 默认每 50ms 轮询一次；
+- 每个通道可选 `String` / `BinaryLE` / `Defmt` 数据格式，支持时间戳、defmt 源位置、日志格式；
+- 配置来自项目目录下的 `.embed.toml` / `Embed.toml`（以及 `.local` 变体）或 `--config-file`，支持 profile。
+
+`cargo-embed` 是较早的入口；`probe-rs run` 是现在推荐的非交互入口，但两者共享 `RttClient` 和通道解码逻辑。
+
+##### 8.4.3 DAP / VSCode 的 RTT 窗口
+
+DAP 的 RTT 是“按窗口轮询”的：
+
+- 启动时 DAP 后端创建 RTT client，读取通道信息并发送自定义事件（通道配置、数据、提示）；
+- 只有在客户端打开某个 RTT Output 窗口后，`DebuggerRttChannel.has_client_window` 才为真；
+- `process_rtt_data_remote` 只轮询 `has_client_window` 的通道；
+- 收到数据后按 `StreamDecoder` 解码，再通过 `rtt_output` 发送到客户端；
+- down 通道写入目前是单次尝试，返回的“已接受字节数”被丢弃；目标缓冲满时会丢尾部；
+- 关闭窗口不会自动清空目标缓冲，只是停止轮询；重新打开后是否能看到旧数据取决于目标缓冲是否还在。
+
+这条设计避免“IDE 没打开窗口却把目标缓冲抽干”，代价是窗口关闭期间目标可能因 `BlockIfFull` 而阻塞。
+
+##### 8.4.4 RPC / monitor / remote
+
+`probe-rs serve` 暴露 RPC 后，RTT 不再是“工具内直读”，而是由 server 持有 `RttClient`：
+
+- `RttEvent::Discovered` 告知通道配置；
+- `RttEvent::Output { channel, data }` 传递数据；
+- `probe-rs run`、DAP、`cargo-embed` 和第三方客户端都可以通过 `poll_up`/`send_down` 访问同一会话；
+- 同一个 session 可以由 RTT UI 与 GDB stub 共享（GDB 自己不读 RTT，但可以通过 RPC 共存）；
+- 远程模式还支持把 `RttConfig`、扫描区域等配置通过 RPC 下发。
+
+RPC 层把“谁在轮询 RTT”集中到 server，避免多个前端各自维护指针导致 `ReadPointerChanged`。但要记住：**RPC server 的 RTT client 是共享资源**，多个客户端同时调用仍要遵守“同一通道只有一个消费者”的约束。
+
+##### 8.4.5 工具链对照
+
+| 入口 | 轮询方式 | 交互 | 解码 | 典型用途 |
+| --- | --- | --- | --- | --- |
+| `probe-rs run` | 后台持续 | 终端输出，可选 down channel | defmt/Zephyr/文本/二进制 | 烧录 + 运行 + 日志 |
+| `probe-rs attach` | 后台持续 | 同上 | 同上 | 连接已运行目标 |
+| `cargo-embed` | 50ms 周期 | 标签页、输入框、TCP | String/BinaryLE/Defmt | 交互式观察/输入 |
+| DAP | 按打开窗口 | Output 面板 + prompt | StreamDecoder | IDE 内调试 |
+| RPC monitor | 按客户端请求 | 事件流 | 客户端决定 | 远程/自动化 |
+
+#### 8.5 半主机
+
+##### 8.5.1 触发与识别
+
+半主机（semihosting）依赖“目标执行一条能被调试器识别的指令”：
+
+| 架构 | 触发方式 | 停止位置/识别 |
+| --- | --- | --- |
+| ARM Cortex-M | `BKPT 0xAB` | DebugMonitor/调试停止，`BreakpointCause::Semihosting` |
+| ARMv7-A/R | `SVC #0x123456`（ARM）/`SVC #0xAB`（Thumb） | SVC 向量，`check_for_semihosting` 按 `LR-4` 指令匹配 |
+| ARMv7-A/R | `HLT #0xF000`（ARM）/`HLT #64`（Thumb） | UNDEF 向量；`catch_hlt` 控制是否按半主机处理 |
+| RISC-V | 三条指令：`slli x0,x0,0x1f`、`ebreak`、`srai x0,x0,7` | 在 ebreak 处停止，匹配三指令序列 |
+| Xtensa | 窄 `break` 指令（OpenOCD 兼容编码） | break 停止，`check_for_semihosting` 识别 |
+
+ARMv7-A/R 同时支持 SVC 和 HLT 两种机制：HLT 不占用 SVC，适合 bare-metal/RTOS 已经使用 SVC 的场合；`catch_hlt` 关闭时 UNDEF 向量不按半主机解释，避免和 HardFault 混淆。
+
+识别后，`decode_semihosting_syscall` 从“参数寄存器 0/1”（ARM r0/r1、RISC-V a0/a1、Xtensa a2/a3 等由 `CoreRegisters` 的 Argument role 决定）读出 operation 和 parameter。返回值写回参数寄存器 0（`write_status`）。
+
+##### 8.5.2 命令集
+
+`semihosting.rs` 解码的操作包括：
+
+| 操作 | 含义 |
+| --- | --- |
+| `SYS_OPEN` | 打开文件 |
+| `SYS_CLOSE` | 关闭文件 |
+| `SYS_WRITEC` / `SYS_WRITE0` | 写字符/写 C 字符串到控制台 |
+| `SYS_WRITE` / `SYS_READ` | 按句柄读写 |
+| `SYS_SEEK` / `SYS_FLEN` | 定位/取文件长度 |
+| `SYS_REMOVE` / `SYS_RENAME` | 删除/重命名 |
+| `SYS_TIME` | 取当前时间 |
+| `SYS_ERRNO` | 取 errno |
+| `SYS_GET_CMDLINE` | 取命令行 |
+| `SYS_EXIT` / `SYS_EXIT_EXTENDED` | 退出并带成功/失败码 |
+| 其他 | `SemihostingCommand::Unknown` |
+
+参数块通过“参数寄存器指向两个 u32：地址 + 长度”的方式传递，`Buffer` 负责读取并防止越界。常量限制：
+
+- 单次 `SYS_READ`/`SYS_WRITE` 最多 64 KiB（目标可重复调用处理剩余部分）；
+- 路径最多 4 KiB；
+- 字符串最多 64 KiB；
+- 缓冲区最多 16 MiB。
+
+`SYS_EXIT` 的 parameter 为 `0x20026` 表示成功；其他值表示失败原因。`SYS_EXIT_EXTENDED` 读取 `[reason, subcode]`，`0x20026 + 0` 为成功，否则分别记录 exit status/subcode。
+
+##### 8.5.3 主机侧处理
+
+probe-rs-tools 的 `MonitorEventHandler::handle_halt`：
+
+1. 只处理 `HaltReason::Breakpoint(BreakpointCause::Semihosting(cmd))`；
+2. `ExitSuccess`/`ExitError` 返回 `MonitorExitReason::SemihostingExit`，结束运行；
+3. `GetCommandLine` 在普通 monitor 中只警告“不支持”，并让目标继续（embedded-test 另行处理）；
+4. `Time` 写当前时间，`Errno` 直接忽略；
+5. `Unknown` 警告并继续；
+6. `SemihostingFileManager::can_handle` 的 Open/Close/Write/WriteConsole/Read/Seek/FileLength/Remove/Rename 交给文件管理器；
+7. 其他命令返回 `HaltReason::Breakpoint(Semihosting(...))`，让上层决定。
+
+`SemihostingFileManager` 的能力：
+
+- `:tt` 以 `w` 打开映射到 stdout，以 `a` 打开映射到 stderr；其他模式只警告；
+- 普通文件按 `target=host` 映射打开；
+- 目标路径可以是前缀目录、正则表达式或精确文件名；
+- 主机目标可以是文件、TCP、Unix socket（Unix 平台）；
+- 目录映射使用 `open_beneath`，目标路径必须留在映射根目录内；
+- 目标发送的文本不被信任：不解释 scheme、不拼接 `..`、正则捕获也做安全校验；
+- 没有映射的文件不会默认落到主机当前目录。
+
+处理完文件请求后，`RunLoop` 会把 core 重新 `run()`，目标从半主机调用处继续。半个服务器周期内可能出现多次 `GetCommandLine` 等请求，所以 `RunLoop` 在 core 停止时会立即重新轮询。
+
+##### 8.5.4 `probe-rs run` 中的半主机
+
+`probe-rs run` 启用 vector catch：
+
+- `--no-catch-hardfault`、`--no-catch-reset`、`--no-catch-svc`、`--no-catch-hlt` 控制异常捕获；
+- 半主机的 `SYS_WRITE0`/`Write` 输出作为 `semihosting:stdout`/`stderr` 通道进入 `TargetOutput`；
+- `--semihosting-file` 提供上述文件映射；
+- 退出码会反映到 `probe-rs run` 的退出状态；
+- `GetCommandLine` 在普通运行中不实现，目标得到的 status 是 -1；需要命令行的协议（如 embedded-test）必须由专门的 handler 处理。
+
+#### 8.6 与 embedded-test 的集成
+
+`probe-rs run` 在发现 ELF 里有 `.embedded_test` 段和 `EMBEDDED_TEST_VERSION` 符号时，会切换到测试模式。
+
+##### 8.6.1 两位协议版本
+
+```text
+.embedded_test 段
+  EMBEDDED_TEST_VERSION (u32): 0 或 1
+  v1: 每个测试用例是 12 字节 (fn_ptr, mod_path_ptr, mod_path_len)
+      符号名是 JSON TestDefinition
+  v0: 没有内嵌用例列表，运行时通过半主机询问目标
+```
+
+v1 由 `ElfReader` 直接解析符号，不依赖目标回复；v0 走半主机。
+
+##### 8.6.2 v0 的半主机协议
+
+以 `ListEventHandler` 为例：
+
+1. 目标第一次调用 `SYS_GET_CMDLINE`；
+2. 主机写入 `"list"`；
+3. 目标通过一个 user semihosting operation（`0x100`）返回 JSON `TestDefinitions`；
+4. 主机读取缓冲区、解析 JSON，写 status=0，返回 `Tests`；
+5. 运行单个测试时，主机在 `SYS_GET_CMDLINE` 回复 `run <test-name>` 或 `run_addr <address>`；
+6. 测试以 `SYS_EXIT` 成功表示 Pass，`SYS_EXIT_EXTENDED` 失败/panic handler 调用 `semihosting::process::abort()` 表示 Panic。
+
+`RunEventHandler` 对“期望之外的中止”是严格的：core 如果是 HardFault/其他异常停止，测试直接失败，并提示 panic handler 应该调用 `semihosting::process::abort()`，而不是让测试框架看到异常。
+
+##### 8.6.3 超时与结果
+
+- 列测试默认 5 秒超时；
+- 单个测试默认 60 秒，`TestDefinition.timeout` 可以覆盖；
+- `TestOutcome` 是 `Pass`/`Panic`；`TestResult` 是 `Success`/`Failed`/`Cancelled`，再与期望结果比较；
+- 测试模式下 `probe-rs run` 固定 `test_threads = Some(1)`，避免并行执行；
+- `embedded-test` 的测试列表/运行结果同时通过 semihosting 输出和 RTT 日志呈现。
+
+v1 测试模式不需要目标先返回列表，因此 `--list` 可以更快完成；v0 必须先启动目标并完成一轮 semihosting 协商。
+
+#### 8.7 常见坑
+
+##### 8.7.1 attach 时序
+
+RTT 控制块由目标固件初始化。如果主机在初始化前就 attach：
+
+- 找不到控制块 → `ControlBlockNotFound`；
+- 如果旧固件残留了控制块 → 可能读到旧通道名/旧 buffer 大小 → 名字乱码或数据错误；
+- 如果在 RTT 初始化前遇到断点/复位后立即停止 → 同样找不到控制块。
+
+`RttClient` 会重试并在一段时间后给一次 warning；但根本解决是让固件尽早初始化 RTT，或避免在初始化前 halt。
+
+##### 8.7.2 扫描区域
+
+- 库的 `Rtt::attach` 默认扫描所有 RAM；工具默认只用 ELF 符号或显式 `--scan-region`；
+- ELF 没有 `_SEGGER_RTT` 符号时，不指定 `--scan-region` 就不会轮询；
+- 整个 RAM 扫描在大 RAM 设备上很慢，优先使用符号或精确地址；
+- 多个控制块会报错，应先清理旧镜像/旧 RAM 内容。
+
+##### 8.7.3 缓存一致性
+
+RTT 是共享内存，调试器看到的是“内存视图”：
+
+- Cortex-M7 等带 D-Cache 的芯片，如果 RTT 缓冲在可缓存区域，主机可能读到旧数据；
+- RISC-V 有 `CacheSync` 钩子，部分目标会在内存访问前后做 writeback/invalidate；
+- Xtensa 侧仍有 TODO 的 cache flush；
+- 最稳妥的做法是让 RTT 控制块/缓冲位于 non-cacheable RAM，或由固件显式维护 cache。
+
+probe-rs 不会替用户判断目标 cache 策略。
+
+##### 8.7.4 `BlockIfFull` 与无消费者
+
+- CLI 默认 `--rtt-channel-mode block-if-full`；
+- defmt 通道在未显式配置时被强制 `BlockIfFull`；
+- 如果主机崩溃/窗口关闭/没有轮询，目标写满缓冲后会阻塞；
+- 实时性要求高的场合，可在 ISR 中使用的通道改成 `NoBlockSkip`/`NoBlockTrim`，或者保证主机持续消费；
+- DAP 只在窗口打开时轮询，因此关闭窗口后要意识到这一点。
+
+##### 8.7.5 多任务/多消费者
+
+- RTT 协议本身不提供跨任务锁；同一通道的多任务写入需要目标侧临界区；
+- 多个主机消费者会互相推进 `read_offset`，probe-rs 用 `ReadPointerChanged` 检测并重新 attach；
+- 用 memory port 轮询时，多个 reader 仍应通过同一 RPC server 集中管理。
+
+##### 8.7.6 通过 core 轮询可能 halt 目标
+
+`RttClient` 会优先选择能覆盖控制块和缓冲区的 memory port；没有合适的 port 时退回 core，并警告“可能 halt 目标”。在 RISC-V/Xtensa 上，通过 core 访问内存可能需要 halt 或使用 debug abstraction，影响实时性。尽量把 RTT 缓冲放在 memory port 可达的 RAM。
+
+##### 8.7.7 buffer size、名称与低功耗
+
+- 可用容量是 `size - 1`；配置 0 大小的通道没有意义；
+- 通道名最多读取 128 字节；超过会被截断或无 NUL 导致 `None`；
+- 通道数上限被保守地限制在 255；
+- 低功耗模式下调试访问可能被关闭，RTT 不会唤醒目标；
+- 复位后不要依赖旧的 `read_offset`/`write_offset`，应清理控制块或重新 attach。
+
+#### 8.8 OS 可视化现状
+
+##### 8.8.1 目前有什么
+
+| 能力 | 状态 |
+| --- | --- |
+| RTT 通道 | 有；ARM/RISC-V/Xtensa 的内存访问都能用 |
+| defmt 解码 | 有；从 ELF 读取 defmt 表 |
+| Zephyr 字典日志 | 有；`probe-rs-zephyr` 只解码日志 |
+| FreeRTOS 任务/队列/TCB 视图 | **没有** |
+| Zephyr 线程/内核对象视图 | **没有**；只有日志 |
+| SEGGER SystemView / Percepio Tracealyzer | **没有** |
+| DAP 线程 | 当前只返回当前调试的 core，不是任务 |
+| GDB 线程 | 每个 core 一个线程，不是任务 |
+| 性能分析 | `profile` 按 core/地址采样，不按任务归因 |
+
+`probe-rs-zephyr` 的 README/API 只有 `log` 模块：它读取 `log_dictionary.json` 或 ELF 中嵌入的字典，把 RTT 通道上的字典日志还原成文本；它不读取 `_kernel`、线程链表或内核对象，也不提供任务切换时间线。
+
+##### 8.8.2 为什么没有
+
+- 任务/线程信息不是调试接口的标准数据，必须知道具体 RTOS 的符号、数据结构和内存布局；
+- 同一个核上的任务切换对 probe-rs 来说是普通的内存写入/调度器执行，硬件只看到一个 PC；
+- 必须为每个 RTOS、每个版本、每个配置（SMP、优先级继承、TCB 布局）维护解析规则；
+- probe-rs 的 `Core`/DAP 抽象目前把“线程”定义为 core，而不是 OS 调度实体；
+- 这类功能更适合 OpenOCD 的 RTOS 插件或 SEGGER SystemView 的工具链。
+
+##### 8.8.3 如果要给 FreeRTOS 加任务视图
+
+大致路径：
+
+1. 从 ELF 读符号：`pxCurrentTCB`、`pxReadyTasksLists`、`pxDelayedTaskList`、`pxOverflowDelayedTaskList`、`xSchedulerRunning`、`uxTopUsedPriority`，以及 TCB 结构偏移；
+2. 通过 `Core`/memory port 读每个 TCB 的 `pxTopOfStack`、`pxStack`、`pcTaskName`、`uxPriority`、状态/事件列表节点；
+3. 把 TCB 的栈顶映射到当前 SP，构建“任务 → 栈帧/栈范围”的映射；
+4. 在 DAP 侧扩展 `threads`/`stackTrace`，用任务 ID 而不是 core ID；或在 GDB stub 侧实现 RTOS-aware thread ID；
+5. 用 RTT/自定义 DAP 事件输出任务切换时间线；
+6. 为不同 FreeRTOS 版本/配置提供偏移配置，并在任务切换点/调度器 hook 处更新；
+7. 用 `embedded-test`/测试固件验证任务列表和栈边界。
+
+这需要新增一个 `probe-rs-freertos` 类库，而不是在 `Core` 里硬编码。
+
+##### 8.8.4 如果要接 SystemView
+
+SystemView 的路径是：
+
+- 目标侧 `SEGGER_SYSVIEW` 通过 RTT 通道输出事件包；
+- 主机侧需要一个 SystemView 协议解析器，识别事件 ID（任务启动/停止、ISR、队列、时间戳等）；
+- probe-rs 目前只提供 RTT 字节流，不解析 SystemView 事件，也没有时间线 UI；
+- 可行做法是把它作为 RTT 的“语义解码器”插件，或开发独立前端消费 `probe-rs` 的 RTT 数据。
+
+Zephyr 的状态类似：日志已经能解码，但线程/内核对象需要额外的内核结构解析，目前没有。
+
+#### 8.9 本章小结
+
+- RTT 是目标 RAM 中的控制块 + 环形缓冲，主机通过调试接口轮询；控制块/缓冲区/通道/窗口是四个不同层次的概念。
+- RTT 协议本身依赖单生产者/单消费者和指针更新顺序；probe-rs 提供校验、读指针变化检测、重新 attach、清理控制块和 memory port 优先选择。
+- probe-rs 的 RTT 工具链覆盖 `run`/`attach`、`cargo-embed` TUI、DAP 窗口和 RPC monitor；它们共享同一套解码/轮询逻辑。
+- 半主机通过架构特定的断点/异常指令触发，主机代为执行文件、控制台、时间、退出等操作；与 RTT 相比，它必须停核，适合控制台/文件/测试协议而不是高频日志。
+- `embedded-test` 用半主机协商测试列表和结果：v0 走 `SYS_GET_CMDLINE` + 用户 op `0x100`，v1 直接解析 `.embedded_test` 段的符号。
+- RTT 的主要坑是 attach 时序、扫描区域、cache 一致性、`BlockIfFull`、多消费者、通过 core 轮询的 halt 风险，以及低功耗/陈旧控制块。
+- OS 可视化仍是大缺口：FreeRTOS/SystemView 没有，Zephyr 只有日志；DAP/GDB 的“线程”只是 core，不是 RTOS 任务。任务视图需要独立的 RTOS 解析库和 UI/协议扩展。
+
+下一章进入调试器能力，看 DAP、GDB server、DWARF 栈展开、SVD 外设视图，以及它们和 OpenOCD 的差异。
 
 ### 第 9 章 调试器能力
 
-- 9.1 DAP 架构与 VSCode 集成
-- 9.2 GDB server 与 target description
-- 9.3 DWARF、gimli 栈展开、变量与类型渲染
-- 9.4 SVD 外设视图
-- 9.5 断点、异常、stepping
-- 9.6 与 OpenOCD + GDB 的差异
-- 9.7 threads 只是核、没有 RTOS 任务视图
-- 9.8 本章小结
+#### 9.1 DAP 架构与 VSCode 集成
+
+##### 9.1.1 分层
+
+```text
+VSCode / probe-rs debug CLI
+        │  DAP JSON（stdio 或 TCP）
+        ▼
+DebugAdapter / ProtocolAdapter
+        │  请求分发、事件、REPL
+        ▼
+SessionData（每个 core 一个 CoreData）
+  ├─ 栈帧/变量缓存
+  ├─ 断点、RTT、SVD 缓存
+  └─ Debugger/运行状态
+        │  RpcBackend
+        ▼
+probe-rs RPC server（Session / Core）
+        │
+        ▼
+探针 / 目标
+```
+
+几个关键事实：
+
+- `probe-rs dap-server` 是 DAP 后端；VSCode 扩展通过 stdio 或 TCP 启动它；
+- 即使本地运行，DAP 也通过 `RpcBackend` 访问目标，而不是直接持有 `probe_rs::Session`；
+- `probe-rs debug` 是“裸终端版的 DAP 客户端”：它复用同一个 `DebugAdapter`，但用 `CliAdapter` 代替 VSCode 的 JSON 传输；
+- 远程服务器模式（`remote_server_mode`）下，程序二进制、SVD、chip description 由客户端以 base64 上传，服务端物化到临时文件；DWARF 源路径按原样回传，由客户端负责解析。
+
+`ProtocolAdapter` 抽象了“请求来自哪里”。实际实现有：
+
+- `debug_adapter/protocol.rs`：DAP JSON 编解码；
+- `server/startup.rs`：stdio / TCP 启动；
+- `server/debugger.rs`：会话生命周期、请求循环、重启/终止；
+- `server/session_data.rs`：per-core 状态和 attach 流程。
+
+##### 9.1.2 launch / attach 配置
+
+`SessionConfig` 的主要字段：
+
+| 字段 | 作用 |
+| --- | --- |
+| `probe` | 探针 selector |
+| `chip` / `chip_description_path` | 目标名 / 外部 YAML |
+| `connect_under_reset` | attach 时保持复位 |
+| `speed` / `wire_protocol` | 调试接口参数 |
+| `allow_erase_all` | 允许解锁时全片擦除 |
+| `remote_server_mode` | 远程 DAP，上传二进制/SVD/chip YAML |
+| `flashing_config` | 烧录前/后的行为 |
+| `core_configs` | per-core 配置：binary、SVD、RTT、异常捕获 |
+
+`flashing_config`：
+
+- `flashing_enabled`、`halt_after_reset`；
+- `verify_before_flashing`、`verify_after_flashing`；
+- `full_chip_erase`、`restore_unwritten_bytes`；
+- `format_options`。
+
+`core_config`：
+
+- `core_index`、`program_binary`、`svd_file`；
+- `rtt_config`（`rttEnabled`、`rttChannelFormats`、`defaultConfig`）；
+- `catch_reset`、`catch_hardfault`、`catch_svc`、`catch_hlt`，默认都是 `true`。
+
+`attach` 请求不能用 flashing 相关选项（`flashing_enabled`、`halt_after_reset`、`full_chip_erase`、`restore_unwritten_bytes`），配置校验会直接拒绝。
+
+##### 9.1.3 DAP 能力
+
+服务端声明的能力（`dap_capabilities`）包括：
+
+- `configurationDone`、`restart`、`terminate`、`suspend`；
+- hover evaluate；
+- `readMemory`、`writeMemory`；
+- `setVariable`；
+- `disassemble`；
+- `instructionBreakpoints`；
+- stepping granularity；
+- completions；
+- ANSI styling。
+
+明确**没有**：
+
+- 延迟栈展开（`supports_delayed_stack_trace_loading = false`）；
+- 反向执行；
+- RTOS 任务线程（见 9.7）；
+- SVD 寄存器写入（adapter 里有 TODO，当前只读）。
+
+`disassemble` 使用 Capstone，支持 Thumb2/A32/A64/RISC-V（含压缩指令）；Xtensa 分支返回 `Unimplemented`。
+
+##### 9.1.4 单会话、单核的现状
+
+`SessionData` 的注释写得很明确：`SessionConfig` 允许多个 `coreConfigs`，但当前 DAP 只支持调试一个 core（TODO：允许多核）。`DebugAdapter::threads` 也只返回：
+
+```rust
+vec![Thread {
+    id: core_index as i64,
+    name: core_data.target_name,
+}]
+```
+
+因此 DAP 的 `threads` 是“当前会话的当前 core”，不是所有 core，更不是 RTOS 任务。多核目标的这部分能力目前由 GDB server 覆盖（见 9.2/9.7）。
+
+##### 9.1.5 栈帧和变量的缓存模型
+
+DAP 的 `stackTrace` 服务的是“停机时缓存的 `CoreData.stack_frames`”，不会在请求 `stackTrace` 时重新展开；`startFrame`/`levels` 只在缓存里分页。变量树同理：
+
+- halt/step 时服务端捕获寄存器、展开栈帧、建立变量索引；
+- struct/数组/指针等复杂变量的子节点可以延迟展开（`VariableNodeType` + `VariableCache`）；
+- 子节点需要读目标内存时，通过实时 `Core` 读取；
+- 因而“变量读不到”通常是目标内存不可读/优化导致变量被优化掉，而不是 UI 缓存问题。
+
+这种模型减少 IDE 请求延迟，但代价是栈帧不是“实时”的：栈帧缓存停留在最近一次 halt 的现场。对应到 DAP scopes，VSCode 会看到 `Static`、`Peripherals`（配置了 SVD 时）、`Registers`、`Variables` 四类视图。
+
+#### 9.2 GDB server 与 target description
+
+##### 9.2.1 运行方式
+
+`probe-rs gdb` 启动 GDB stub：
+
+- 默认监听 `localhost:1337`，`--gdb-connection-string` 可改；
+- `--reset-halt`：attach 后复位并停止；
+- `--gdb <path>`：自动拉起 GDB 并传 `target remote`；
+- 可选 ELF 作为 `--symbols`；
+- stub 运行在客户端进程里，通过 RPC 访问 `Session`，可以和其他 RPC 客户端（RTT UI、DAP）共享同一个服务端会话。
+
+`GdbSessionContext` 在 attach 后缓存：
+
+- target 名；
+- 每个 core 的索引、名称、core type、指令集、寄存器文件；
+- memory map 和 flash sector 信息。
+
+##### 9.2.2 多核端点
+
+GDB 端点和 core 的关系是：
+
+- 按 `core_type` 分组；
+- 每个 `core_type` 一个 GDB 端点；
+- 每个端点绑定一组 socket 地址（默认端口 1337，后续端点端口递增）；
+- 同一个端点里的 core 作为不同 GDB 线程（tid = core index + 1）。
+
+因此，同类型多核（例如两个 Cortex-M 核）在一个 GDB 连接里表现为多个线程；不同类型的核（ARM + RISC-V）会得到不同端点和不同的 target description。`ThreadExtraInfo` 返回 core 名称。
+
+##### 9.2.3 target description XML
+
+`TargetDescription` 从 `CoreRegisters` 生成 GDB 的 `<target>` XML：
+
+| core | GDB 架构 | feature |
+| --- | --- | --- |
+| Cortex-M | `armv6-m`/`armv7`/`armv7e-m`/`armv8-m.main` | `org.gnu.gdb.arm.m-profile`、可选 `m-system`、`vfp` |
+| Cortex-A/R | `armv7`/`armv8-a`/`aarch64` | `arm.core`、`vfp` 或 `aarch64.core`/`fpu` |
+| RISC-V | `riscv:rv32`/`riscv:rv64` | `riscv.cpu`、`fpu`（可选）、`csr` |
+| Xtensa | `xtensa` | `xtensa.core`（按 xtensa GDB 固定布局） |
+
+几个映射细节：
+
+- Cortex-M 的 FPU 寄存器在 probe-rs 里是 `s0-s31`，GDB 需要 `d0-d16`；代码用 `TwoWordRegister` 把两个相邻 s 寄存器拼成 d 寄存器；
+- AArch32 的 R13/R14/R15 改名为 SP/LR/PC；
+- RISC-V 的 CSR 放在 `org.gnu.gdb.riscv.csr`；
+- Xtensa 的寄存器布局是 GDB 编译期约定的，不能仅靠 XML 任意组织；不能读的物理寄存器（`ar16-ar63` 在当前窗口外）用 `Unavailable` 占位；
+- target description 以该 GDB 端点的第一个 core 为准。
+
+记忆体映射另发一份 `memory-map` XML，来自目标的 `MemoryRegion` 和 flash sector 列表；GDB 的 `load` 依赖它确定 flash 范围和扇区。
+
+##### 9.2.4 GDB 支持的命令面
+
+`RuntimeTarget` 实现的能力：
+
+- 寄存器读写（`MultiThreadBase`、`SingleRegisterAccess`）；
+- 运行/停止/单步（`MultiThreadResume`、`MultiThreadSingleStep`）；
+- 硬件断点（`HwBreakpoint`）；**没有**软件断点（`support_sw_breakpoint` 返回 `None`）、**没有**硬件观察点（`support_hw_watchpoint` 返回 `None`）；
+- flash `load`：`flash_erase` → `flash_write`（按 64 KiB 分块 staging）→ `flash_done`（`skip_erase`，因为已经 erase）；
+- `monitor`：`info`、`reset`、`reset halt`；
+- target description XML、memory map XML、线程 extra info。
+
+GDB 自己负责：
+
+- ELF 符号、DWARF 解析、源码级 stepping、变量/表达式求值；
+- 硬件断点的源码级策略（GDB 决定在哪些地址下断点）；
+- 多线程调度界面。
+
+probe-rs GDB stub 只提供“寄存器/内存/断点/停止原因/线程/内存映射”这些底层能力。
+
+##### 9.2.5 烧录路径
+
+GDB `load` 的过程：
+
+1. GDB 根据 memory map 调用 `flash_erase`；
+2. probe-rs 立即通过 RPC 执行 `erase_range`；
+3. GDB 对每个 section 调 `flash_write`，probe-rs 把数据分段 `load_region` 到服务端 `FlashLoader`；
+4. GDB 调 `flash_done`，probe-rs 以 `skip_erase=true` 提交烧录。
+
+这条路径把 GDB 的文件加载和 probe-rs 的 FlashLoader/FLM 算法衔接起来，但 GDB stub 本身不做 `flash_erase` 的 preverify；烧录策略完全走 GDB 的 load 语义。
+
+##### 9.2.6 `probe-rs mi` 不是 GDB/MI
+
+`probe-rs mi` 是机器可读的 JSON 接口，目前只有：
+
+- `probe-rs mi meta`：版本/构建元数据；
+- `probe-rs mi info`：检测到的目标信息。
+
+它不实现 GDB/MI 协议，不能当作 GDB 前端使用。
+
+#### 9.3 DWARF、gimli 栈展开、变量与类型渲染
+
+##### 9.3.1 DebugInfo 的构建
+
+`probe-rs-debug` 独立于 `probe-rs`，输入是 ELF：
+
+- `object` 解析 ELF；
+- `gimli` 加载 DWARF sections（`debug_info`、`debug_line`、`debug_frame`、`debug_abbrev`、字符串表等），处理压缩 section；
+- 每个 compilation unit 建一个 `UnitInfo`，缓存 line sequence、DIE、地址范围、函数信息；
+- `.debug_frame` 预先建 `FdeIndex`（按 start 排序 + 前缀最大 end），用于快速定位 PC 对应的 FDE；
+- `addr2line::Loader` 作为没有 DWARF 时的符号/行号回退；
+- `DebugInfo` 要求 `Send + Sync`，所以可以被 RPC server 在多个请求间共享。
+
+##### 9.3.2 栈展开
+
+`DebugInfo::unwind` 从当前寄存器状态出发，循环构造 `StackFrame`：
+
+1. 用 PC 找 FDE，取 CFA/寄存器恢复规则；
+2. 按 `RegisterRule`（SameValue、Offset、ValOffset、Register、Expression、Undefined 等）恢复调用者寄存器；
+3. 处理 `ReturnAddressRecovery`：
+   - `UnwindInfo`：按 DWARF CFI 找返回地址；
+   - `CalledFrameRegister`：Xtensa 的返回地址在调用者自己的 `a0`，窗口展开时由调用帧寄存器给出。
+4. 遇到异常帧时，通过 `ExceptionInterface` 解析异常处理器的保存现场，把“异常处理帧”与“异常发生帧”接起来；
+5. 用 `(PC, SP)` 集合检测循环，避免坏 CFI 造成无限展开；
+6. 超过 `max_stack_frame_count` 时停止；
+7. 没有 DWARF 时，至少尝试利用 LR 推进一步；再没有信息就结束。
+
+异常处理实现按 core 区分：
+
+- ARMv6-M、ARMv7-M/EM、ARMv8-M；
+- RISC-V；
+- Xtensa；
+- ARMv7-A/R、ARMv8-A 目前是 `UnimplementedExceptionHandler`。
+
+`StackFrame` 保存 function name、source location、寄存器、PC、frame base、canonical frame address、inlined 标志、local variables；栈帧按“当前帧 → 调用者”顺序排列。
+
+需要说明：当前实现从 `.debug_frame` 建 FDE 索引，不读取 `.eh_frame`。如果编译器只生成 `.eh_frame`，或二进制被 strip 掉 unwind 信息，就只能退回 LR/符号路径，栈展开会提前结束。
+
+##### 9.3.3 变量模型
+
+`Variable`/`VariableCache` 是惰性的：
+
+- 顶层有 Static、Local、Registers 三个根；
+- struct/数组/指针/枚举等子节点在需要时展开；
+- 指针展开会防止递归/循环；
+- 变量值从 `Core` 的内存/寄存器中按 DWARF location 计算；
+- `VariableValue` 支持 `Valid`、`Error`、`Empty`，读失败显示为错误节点而不是整体崩溃。
+
+语言支持：
+
+- **C/C++**：整数、浮点、`_Bool`、char、位域；C++ 走同一套 C 处理，STL 容器没有专门展开；
+- **Rust**：整数/浮点/`bool`/`char`/`&str`；`Option`/`Result` 变体；切片和 `&str` 通过 `(data_ptr, length)` 读取；`heapless::Vec` 的已初始化前缀；`Pin`/`MaybeUninit`/`NonNull`/`UnsafeCell` 等 wrapper 的展开；async future 的环境变量提升；Rust 泛型/引用/数组/`dyn`/函数指针的类型解析；
+- **未知语言**：只能做最基本的类型/值渲染。
+
+`Rust` 语言实现还会压缩/美化类型名（去掉 crate/module 前缀、合并 turbofish），并做 Rust symbol demangle。
+
+##### 9.3.4 调试表达式的能力边界
+
+DAP 的 `evaluate` 支持：
+
+- 寄存器名（如 `pc`、`r0`、`x1`）；
+- 当前/指定栈帧里的变量名（或在缓存中的 ObjectRef）；
+- REPL 命令（由 adapter 侧分发）。
+
+它**不是**完整的 C/Rust 表达式求值器：
+
+- 不支持 `a + b`、函数调用、强制类型转换、数组下标表达式等；
+- watch 表达式如果超出“寄存器名或变量名”的范围，会得到 `<invalid expression ...>`；
+- GDB 侧则把表达式交给 GDB 自己解析，所以 GDB 的 watch/print 能力更强。
+
+`setVariable` 只支持基本类型/部分 Rust 基本类型的写回；结构体字段/复杂类型写回仍有限。
+
+##### 9.3.5 stepping
+
+probe-rs 的 `SteppingMode`：
+
+| 模式 | 含义 |
+| --- | --- |
+| `BreakPoint` | 找下一个合法 halt 位置 |
+| `StepInstruction` | 单条机器指令 |
+| `OverStatement` | 当前源码语句，遇到调用不进入 |
+| `IntoStatement` | 单步进入调用 |
+| `OutOfStatement` | 运行到当前函数返回位置 |
+
+statement 级 stepping 依赖 DWARF line table：
+
+- 有硬件断点单元时，把临时断点设在目标地址，运行到那里再释放；
+- 没有可用断点时，退化为连续指令单步；
+- 注释明确说明：没有专门处理 stepping 期间的异步中断，中断可能把执行带偏；
+- 反汇编/源码 location 不完整时，会先单步一条指令，再重试（最多 10 次左右）。
+
+DAP 的 `next`/`stepIn`/`stepOut` 分别映射到 Over/Into/Out；`step` 可按指令粒度选择 `StepInstruction`。不支持反向执行。
+
+#### 9.4 SVD 外设视图
+
+##### 9.4.1 加载
+
+SVD 是 DAP 侧能力，配置在 `core_configs[].svd_file`：
+
+- 本地模式：服务端读路径；
+- 远程模式：客户端上传 base64 `svdFileData`，服务端物化到临时文件；
+- `probe-rs` 的 target YAML 虽然有 `svd` 字段，但当前 DAP 并不自动使用它，通常需要在 launch config 里显式给 `svdFile`。
+
+服务端用 `svd_parser` 解析，启用：
+
+- `expand(true)` 和 `expand_properties(true)`：把 peripheral/device 的默认寄存器属性展开到寄存器；
+- `ignore_enums(true)`：枚举值暂不展开。
+
+解析结果存成 per-core 的 `SvdVariableCache`，不放进目标侧。
+
+##### 9.4.2 树结构
+
+层级是：
+
+```text
+Peripheral variable (root)
+  ├─ Peripheral Group（若 SVD 有 groupName）
+  │    └─ Peripheral
+  │         └─ Register
+  │              └─ Field
+  └─ Peripheral
+       └─ Register
+            └─ Field
+```
+
+每个节点有 DAP `variables_reference`，`type` 用 register/field 的 description 描述。这个结构在会话期间缓存，**只有值**在查询时重新从目标寄存器读取。
+
+##### 9.4.3 读取语义
+
+- register 地址 = peripheral base + register address offset；
+- register size 默认 32 位；
+- 8/16/32 位寄存器按对齐方式读取（`read_word_8/16/32`），再做位移；
+- field 从寄存器值中按 bit offset/width 切片，显示成二进制 + `@地址:范围`；
+- `restricted_read` 为 true 时不读，返回“Register/Field cannot be read without side effects”；
+- `read_action` 非空、或 access 明确不可读时，register/field 被标为 restricted；
+- 如果任一 field restricted，整个 register 都标为 restricted；
+- SVD 没写 access 时按可读处理（兼容部分厂商 SVD）；
+- 读内存失败时返回错误字符串，不抛整个调试会话。
+
+##### 9.4.4 限制
+
+- 目前只做只读视图；DAP 里 SVD 寄存器/字段的写入有 TODO，尚未开放；
+- 不解析枚举值（`ignore_enums(true)`）；
+- 没有 GDB 侧 SVD 集成；
+- SVD 文件缺失/解析失败只记录 warning，不会阻止调试；
+- SVD 缓存规模可能很大，DAP scope 把它标为 `expensive`；
+- GDB 的 memory map 不包含外设寄存器语义，只包含 RAM/Flash 范围。
+
+#### 9.5 断点、异常、stepping：DAP 与 GDB 的差异
+
+##### 9.5.1 断点
+
+两者都只使用硬件断点：
+
+- DAP：源码断点先通过 DWARF line table 解析成地址，再通过 RPC `set_hw_breakpoints` 设置；受限于可用断点单元数量；解析失败时返回 `verified=false` 并带提示（建议降低优化）。
+- GDB：`add_hw_breakpoint` 会对该 GDB 端点的**所有 core** 设置同一个地址；GDB 自己处理源码级断点；如果硬件单元不够，会返回错误。
+- 都不提供软件断点（不会往 Flash/指令内存写 `BKPT`/`ebreak` 字节），也不提供 GDB 硬件观察点；
+- DAP 支持指令断点（disassembly 视图）；GDB 的断点由 GDB 侧管理。
+
+##### 9.5.2 异常捕获
+
+DAP 的 `catch_reset`/`catch_hardfault`/`catch_svc`/`catch_hlt` 默认开启：
+
+- 通过 `enable_vector_catch` 配置到 ARM core；
+- RISC-V/Xtensa 没有实现 vector catch 时，相关错误会被忽略/记录，不会阻止会话；
+- `catch_svc`/`catch_hlt` 主要面向 ARMv7-A/R；对 Cortex-M 无意义但配置仍可存在。
+
+GDB 侧没有 probe-rs 的 vector catch 配置入口；停止通常由断点、GDB 的 `interrupt` 或目标异常决定。
+
+##### 9.5.3 stepping
+
+- DAP：源码级 `next`/`stepIn`/`stepOut` 使用 `SteppingMode`；指令级 stepping 走回退路径；异步中断可能干扰。
+- GDB：GDB 自己实现源码级步进，stub 只执行 `MultiThreadResume` 的 Step/Resume；`stepi` 是单指令。
+- 两者都没有反向执行/记录回放。
+
+#### 9.6 与 OpenOCD + GDB 的差异
+
+##### 9.6.1 对比表
+
+| 维度 | probe-rs DAP / GDB | OpenOCD + GDB |
+| --- | --- | --- |
+| 前端 | 自有 DAP（VSCode 扩展）+ GDB stub | 以 GDB 为主，RTOS/扩展靠 OpenOCD 配置 |
+| 配置 | YAML target + FLM；DAP launch.json | OpenOCD config/tcl 脚本 + GDB |
+| target description | 从 `CoreRegisters` 动态生成 XML | 由 OpenOCD target 配置生成/内置 |
+| Flash | probe-rs FlashLoader/FLM；GDB `load` 走 FlashLoader | OpenOCD flash 驱动/算法；`load` 走 GDB |
+| 软件断点 | 不支持 | 通常支持 |
+| 硬件观察点 | GDB stub 不支持 | 通常有 |
+| 源码级变量 | DAP 内置 DWARF/C/Rust 类型渲染 | GDB 自己的 DWARF/表达式引擎 |
+| 任意表达式 | DAP 仅寄存器/变量名；GDB 完整表达式 | GDB 完整表达式 |
+| 多核 | DAP 当前单核；GDB 按 core_type 分组、core 即线程 | 通过 SMP/多 target 配置 |
+| RTOS 任务视图 | 无 | OpenOCD 有 RTOS 集成（FreeRTOS/Zephyr 等） |
+| 半主机 | `run`/DAP 有专门处理；GDB stub 自身不处理 | OpenOCD 通常提供 ARM 半主机支持 |
+| RTT | 原生 RTT/defmt/Zephyr | 取决于 OpenOCD 版本/配置 |
+| SVD | DAP 原生外设视图 | GDB 不内置，依赖 Cortex-Debug 等前端 |
+| 远程/共享 | RPC server + DAP/CLI/GDB 共用会话 | 以单 GDB 连接为主 |
+| 目标覆盖 | CMSIS-Pack 生成的 YAML，覆盖面受目标库限制 | 配置脚本覆盖面广，官方/社区 target 多 |
+
+说明：OpenOCD 的具体能力随版本/配置差异较大，表中“通常支持”指的是其生态中常见的能力，不代表每个 target 都开启。probe-rs 的 DAP 是“开箱即用的 Rust/嵌入式调试体验”，GDB 是“标准协议兼容”；两者定位不同。
+
+##### 9.6.2 为什么 probe-rs 不做软件断点
+
+- 软件断点要往代码内存写指令，涉及 Flash 写保护、只读段、cache 一致性、恢复原字节；
+- 在带 cache 的 Cortex-M7/RISC-V/Xtensa 上，写指令内存后还需要处理指令 cache syncing；
+- probe-rs 的定位是“硬件断点 + 通过调试接口操作目标”，把软件断点留给前端策略（GDB 自己会做一部分），避免在 `Core` 层引入可执行内存修改语义；
+- 代价是源码级断点数量受硬件单元限制，特别在只有 2-4 个断点的 Cortex-M 上容易“断点不够”。
+
+##### 9.6.3 GDB stub 的限制
+
+- `GDB` 的 `monitor` 只有 `info`/`reset`/`reset halt`；
+- 没有软件断点/硬件观察点；
+- 没有 semihosting 处理；
+- 没有 RTOS 任务视图；
+- target description 按端点第一个 core 生成；
+- 烧录走 GDB load + FlashLoader，功能上可用，但调试体验不如“先 `probe-rs run` 烧录，再 GDB attach”。
+
+#### 9.7 threads 只是核、没有 RTOS 任务视图
+
+##### 9.7.1 当前语义
+
+| 前端 | `threads` 语义 |
+| --- | --- |
+| DAP | 只返回当前调试的 `core_index` 一个线程；线程名来自 `target_name`；`coreConfigs` 允许多个但当前标记 TODO |
+| GDB | 同一 `core_type` 组内每个 core 一个线程（tid = index + 1）；不同类型 core 分开端点；线程名是 core 名 |
+| `probe-rs profile` | 按 core 采样，不按任务 |
+| SVD | 寄存器/字段，不是任务 |
+| Zephyr crate | 只解码日志，不读线程/内核对象 |
+
+因此，VSCode 里看到的线程名是 target 名，GDB 里的线程名是 core 名，不是 FreeRTOS 的 `TaskA`/Zephyr 的 `main`/`idle`。
+
+##### 9.7.2 为什么
+
+- 调试器只看到 CPU 当前 PC/SP/寄存器；RTOS 任务上下文由内核数据结构描述；
+- 每个 RTOS 的 TCB、任务链表、优先级、状态、栈边界、SMP 实现都不同；
+- 需要按版本/配置解析结构体偏移和列表节点；
+- 调试器切入任务视图需要：读取内核状态、确定当前任务、列出可运行/阻塞/挂起任务、把任务栈与 frame unwind 关联；
+- 这些信息还会变化，必须处理并发修改、任务切换竞态和内存一致性。
+
+##### 9.7.3 如何补一个 RTOS 线程提供者
+
+以 FreeRTOS 为例：
+
+1. 从 ELF 找符号和偏移：`pxCurrentTCB`、`pxReadyTasksLists`、`pxDelayedTaskList`、`pxOverflowDelayedTaskList`、`xSchedulerRunning`、`uxTopUsedPriority`；
+2. 读 TCB 的 `pxTopOfStack`、`pxStack`、`pcTaskName`、`uxPriority`、状态列表节点；
+3. 从 task 列表构建任务 ID/名称/状态/栈范围；
+4. 用 TCB 的栈顶作为“任务被切换出去时的 SP”，当前任务用当前 core SP/PC；
+5. 为 DAP 的 `threads`/`stackTrace` 提供任务 ID 映射；为 GDB stub 提供 RTOS-aware thread ID 和 thread info；
+6. 在变量视图中增加“当前任务/任务列表”scope；
+7. 用真实固件测试任务创建/删除/优先级/调度切换。
+
+Zephyr 类似，但需要解析 `_kernel`、thread list、`k_thread` 布局和当前线程指针；Zephyr 的 SMP 还要处理每 CPU 的 current 指针。
+
+SystemView 则是另一条路径：目标通过 RTT 输出 SystemView 事件包，主机需要协议解码器和时间线 UI；probe-rs 目前没有。
+
+##### 9.7.4 现状结论
+
+- probe-rs 的“线程”严格等于“core”，多核 GDB 的线程支持是真实可用的；
+- RTOS 任务视图目前是缺口，不是配置问题；
+- 用户在 FreeRTOS/Zephyr 上能依赖的是：RTT 日志、SVD 外设、断点/栈展开、以及 Zephyr 日志解码；任务感知需要额外的 RTOS 插件或 OpenOCD 的 RTOS 支持。
+
+#### 9.8 本章小结
+
+- DAP 是 VSCode 后端，通过 RPC 访问 probe-rs；它提供栈帧/变量缓存、断点、RTT、SVD、内存读写和反汇编，但当前只支持一个活动 core。
+- GDB server 基于 gdbstub，把同 `core_type` 的多个 core 暴露为线程，生成 target description 和 memory map，支持硬件断点和 GDB `load` 烧录；不支持软件断点、观察点和半主机。
+- DWARF 由 `probe-rs-debug` 提供：gimli 解析、FDE 索引、CFI 展开、异常帧处理、惰性变量树，以及 C/C++/Rust 的类型渲染；表达式求值能力有限（DAP 仅寄存器/变量名，GDB 完整表达式）。
+- SVD 只在 DAP 侧，按 peripheral group/peripheral/register/field 建树，按需读寄存器，尊重 read-action/access 的副作用保护；目前只读。
+- 断点/异常/stepping 都建立在内核和 DWARF 能力上：硬件断点有限、无软件断点/观察点、无反向执行、异步中断可能影响 stepping。
+- 与 OpenOCD + GDB 相比，probe-rs 的强项是开箱即用的 DAP、Rust/DWARF 体验、RTT/defmt 和 CMSIS-Pack 目标；短板是 RTOS 感知、软件断点/观察点、GDB 高级功能和更广的 target 生态。
+- DAP/GDB 的“线程”只是 core；FreeRTOS/SystemView 没有任务视图，Zephyr 只有日志。补 RTOS 支持需要独立的 OS 解析层，而不是改一改 UI。
+
+下一章进入追踪与性能分析，看 ITM/SWO、flat/callstack 采样和 benchmark 能回答什么问题、不能回答什么问题。
 
 ### 第 10 章 追踪与性能分析
 
