@@ -3457,22 +3457,687 @@ SystemView 则是另一条路径：目标通过 RTT 输出 SystemView 事件包�
 
 ### 第 10 章 追踪与性能分析
 
-- 10.1 ITM 与 SWO
-- 10.2 probe-rs profile：采样与栈回溯
-- 10.3 benchmark 与 trace
-- 10.4 局限：ETM 指令 trace、RTOS 时间轴
-- 10.5 本章小结
+#### 10.1 ITM 与 SWO
+
+##### 10.1.1 组件与数据流
+
+```text
+DWT（数据观察点 / 异常 / PC 采样 / 周期计数）
+        │
+        ▼
+ITM（32 个 stimulus port、timestamps、packet arbitration）
+        │
+        ├──► TPIU ──► SWO 引脚（UART/Manchester）
+        └──► TMC（ETF/ETB，片上 RAM FIFO）──► 调试接口读回
+```
+
+几个角色不能混淆：
+
+| 组件 | 作用 |
+| --- | --- |
+| DWT | 数据追踪、异常追踪、PC 采样、周期计数 |
+| ITM | 把软件/硬件事件打包成 ITM packet，带可选时间戳 |
+| TPIU | 把 ITM/ETM 数据格式化并输出到 trace port；SWO 是其中的串行模式 |
+| TMC | Trace Memory Controller；封装 ETF/ETB，用软件模式缓冲 trace |
+| SWO | Serial Wire Output，目标通过单根引脚输出 trace，探针接收 |
+
+SWO 有两种模式：UART 和 Manchester；`SwoConfig` 配置 `baud`、`tpiu_clk`、模式，以及 `tpiu_continuous_formatting`。UART 模式下数据速率受 baud 限制，且 ITM 到 SWO 之间缓冲很小，短时间内的大量 trace 可能溢出；TPIU 的并行 trace port 更宽更快，但需要额外引脚和逻辑分析仪，probe-rs 当前不读取该端口。
+
+##### 10.1.2 probe-rs 的配置路径
+
+`Session::setup_tracing(core_index, TraceSink)` 做以下事情：
+
+1. 在当前 core 上设置 DEMCR 的 `TRCENA` 位（`enable_tracing`）；
+2. 通过 ROM table 找 DWT/ITM/TPIU/SWO/TMC；
+3. `Dwt::enable()` + `enable_exception_trace()`：打开 DWT 和异常 trace，同时设置 CYCCNTENA/SYNCTAP；
+4. `Itm::unlock()` 写入解锁 key `0xC5ACCE55`，`tx_enable()` 设置 ITMENA/TSENA/SYNENA/TXENA/GTSFREQ/trace bus ID，并打开所有 32 个 stimulus port；
+5. 配置目标 sink：
+   - `TraceSink::Swo(config)`：如果有独立 SWO 组件，写 prescaler = `tpiu_clk / baud - 1`、引脚协议；否则退回到配置 TPIU（Cortex-M4 常见 SWO/TPIU 合并）；
+   - `TraceSink::Tpiu(config)`：配置 TPIU 为 serial wire 模式（port size=1、prescaler、protocol），可选 continuous formatting；
+   - `TraceSink::TraceMemory`：通过 TMC 进入 software FIFO 模式并清空 FIFO；
+6. 调用目标调试序列的 `trace_start` 钩子（例如 STM32H7 的 TraceFunnel 路由），再调用 `component::setup_tracing`。
+
+配置完成后：
+
+- `read_trace_data()` 按 sink 读取：
+  - `Swo`：从探针读 SWO 字节流；
+  - `TraceMemory`：读 TMC FIFO，按 16 字节 frame 解复用，只保留 ATID 13 的 ITM 数据；
+  - `Tpiu`：目前直接 panic（`Probe-rs does not yet support reading parallel trace ports`）；
+- `swo_reader()` 返回实现 `std::io::Read` 的读取器；
+- `add_swv_data_trace(unit, address)` 允许用 DWT comparator 追踪某个数据地址（库 API，CLI 未直接暴露）；
+- `disable_swv(core)` 清 DEMCR.TRCENA。
+
+##### 10.1.3 片上 trace memory（ETB/ETF）
+
+`probe-rs itm memory <coreclk>` 走 `TraceSink::TraceMemory`：
+
+- TMC 在 software FIFO 模式下工作；
+- `read_trace_memory` 按 16 字节 frame 读取，最多读到 FIFO 大小，避免 FIFO 继续填满时死循环；
+- frame 里带 ATID（trace source ID），当前只提取 ATID 13（ITM），其他 ID 记录 warning 后忽略；
+- 返回值是 ITM 字节流，再交给 `itm::Decoder` 解码；
+- `itm memory` 用 `TimestampsConfiguration { clock_frequency: coreclk, lts_prescaler: Enabled }` 解时间戳，打印 packet 的 Debug 形式。
+
+ETB/ETF 的大小因芯片而异，通常只有 4 KiB 量级；它适合“短时间爆发 + 事后读取”，不适合长时间连续 trace。
+
+##### 10.1.4 SWO 输出与 CLI
+
+`probe-rs itm swo <duration> <clk> <baud>`：
+
+1. `TraceSink::Swo(SwoConfig::new(clk).set_baud(baud))`；
+2. `itm::Decoder` 直接包 `SwoReader`，`ignore_eof=true`；
+3. 遍历 `decoder.singles()`，每收到一个 packet 就 `println!("{packet:?}")`；
+4. 超过 duration 后退出。
+
+`probe-rs itm memory` 的 `ignore_eof=false`，因为读取的是有界 FIFO。
+
+当前 CLI 不做高级语义解码：
+
+- 不会把 stimulus port 的字节自动拼成 `printf!` 字符串；
+- 不会把 DWT 事件解释成源码级事件；
+- 输出是 ITM 包（Instrumentation、Timestamp、EventCounter、PCSample 等）的 Debug 表示。
+
+若要得到“源码级日志”，通常使用 RTT + defmt/Zephyr，而不是 ITM。
+
+##### 10.1.5 ITM 的可用性
+
+- 需要目标有 DWT/ITM（Cortex-M0 类通常没有 ITM/SWO）；
+- 需要探针支持 SWO（`SwoAccess`）；不支持 SWO 的探针只能走 TraceMemory，或无法使用；
+- 需要正确的 `tpiu_clk`/`baud`；prescaler 计算假设 `tpiu_clk >= baud`；
+- 需要芯片厂商的 trace funnel/时钟配置（部分目标由 vendor sequence 的 `trace_start` 处理）；
+- RISC-V/Xtensa 当前没有对应的 ITM/SWO 支持。
+
+#### 10.2 probe-rs profile：采样与栈回溯
+
+`probe-rs profile` 的顶层参数：
+
+- `--flash`：先烧录；
+- `--reset`：先复位所有可访问 core；
+- `--duration <seconds>`：采样时长（必填）；
+- 子命令 `flat` 或 `callstack`。
+
+##### 10.2.1 flat：只统计当前 PC
+
+`flat` 只有“当前执行函数”的分布，不展开调用栈。三种方法：
+
+| 方法 | 机制 | 是否停核 | 适用 |
+| --- | --- | --- | --- |
+| `naive` | 循环 `halt → 读 PC → run` | 是 | 任意架构，最简单，扰动最大 |
+| `pcsr` | 读 DWT 的 PC Sample Register | 否 | ARM，需 `TRCENA`/DWT |
+| `itm` | DWT PC sampling 经 ITM/SWO 输出，解码 `PCSample` 包 | 否 | ARM，需 SWO，受带宽限制 |
+
+`flat` 的逻辑：
+
+1. 用 `addr2line::Loader` 从 ELF 建符号表；
+2. 持续采样 PC，存入 `HashMap<PC, count>`；
+3. 结束后按 count 排序，输出前 `--limit` 个；
+4. `--line-info` 额外打印文件和行号；
+5. 百分比以“总采样次数”为分母。
+
+`naive` 每次采样都停止/恢复目标，适合“快速看热点”，但会显著改变时序；`pcsr` 读取 DWT 的异步 PC 采样，开销小但采样精度受 DWT 配置影响；`itm` 通过 SWO 流拿到 `PCSample`，不 halt，但 SWO 带宽和缓冲可能丢包。
+
+flat 的局限：
+
+- 只有 PC，没有调用栈；
+- 没有时间序列，也无法区分不同任务/中断上下文；
+- 符号化只到函数/行，不能还原 inline 调用栈；
+- `pcsr`/`itm` 仅 ARM；
+- 统计区间由 `--duration` 控制，不是目标侧精确的时间窗口。
+
+##### 10.2.2 callstack：停机展开调用栈
+
+`callstack` 有两种方法：
+
+| 方法 | 机制 | 前提 |
+| --- | --- | --- |
+| `naive-dwarf` | halt → 用 DWARF CFI 展开 → run | ELF 带 DWARF；异常处理按架构支持 |
+| `naive-frame-pointer` | halt → 按 frame record 链走栈 → run | 编译时保留 frame pointer（Rust `force-frame-pointers=yes`，C/C++ `-fno-omit-frame-pointer`） |
+
+关键参数：
+
+- `--rate`：采样率，默认 2 Hz；提高会增加目标扰动，且不一定能真正达到；
+- `--cores`：要采样的 core 列表，默认 `[0]`；多个 core 时**轮流**采样，不是同时采样；
+- `--output-format firefox-profiler`：输出 Firefox Profiler 格式。
+
+采样过程：
+
+1. `DebugInfo::from_raw` 解析 ELF 的 DWARF；
+2. 读取 ELF 入口地址范围，用来在 frame-pointer 展开时识别边界；
+3. 每个采样间隔：
+   - 选当前 core；
+   - `halt(10ms)`；
+   - DWARF 展开或 frame pointer 展开；
+   - `run()`；
+   - 记录 callstack（root 在前，越往后越接近 main）和时间戳；
+4. 页面循环结束后，用 `fxprof` 生成 `probe-rs-profile.json.gz`；
+5. 可用 `samply load probe-rs-profile.json.gz` 打开。
+
+DWARF 展开的细节：
+
+- 使用 `probe-rs-debug` 的 `DebugInfo::unwind`；
+- 按 core type 选择 `ExceptionInterface`，处理异常帧；
+- 过滤 inline frame（inline 信息在符号化时补充）；
+- 最内层 PC 作为 `ProgramCounter`，调用者 PC 作为调整后的 return address；
+- 展开失败时记录空样本并继续，不中断整个 profile。
+
+frame pointer 展开的细节：
+
+- 支持 ARM A32/A64、RISC-V 32/64、Xtensa；
+- 从 frame pointer 指向的 frame record 读 `(caller_fp, return_address)`；
+- 不同架构的字段顺序不同（Xtensa 是 `return_address, fp`）；
+- Xtensa 使用 SP 作为 frame record 的基点（`force-frame-pointers` 在 Xtensa 上可能不可靠）；
+- 需要编译时保留 frame pointer，否则读出的是垃圾/提前结束。
+
+##### 10.2.3 flat 与 callstack 的对比
+
+| 维度 | flat | callstack |
+| --- | --- | --- |
+| 采样内容 | 当前 PC | 完整调用栈 |
+| 扰动 | naive 大；pcsr/itm 较小 | 每次 halt + 展开，扰动大 |
+| 精度 | 函数/行热点 | 调用关系 |
+| 时间轴 | 无 | 每个样本带时间，可生成火焰图 |
+| 采样率 | 尽可能快 | `--rate`，默认 2 Hz |
+| 多核 | `--core` 单核 | `--cores` 轮流 |
+| ARM 专属方法 | pcsr/itm | 无（DWARF/FP 可跨架构） |
+| 输出 | 终端 Top N | `probe-rs-profile.json.gz` |
+
+#### 10.3 benchmark 与 trace
+
+##### 10.3.1 `probe-rs benchmark`
+
+这个命令测的是**调试链路吞吐**：
+
+- 要求 `--address` 位于 RAM；
+- 可选 `--word-size 8/32/64`、`--iterations`（默认 5）、`--min-speed`/`--max-speed`；
+- 未指定 `--max-speed` 时只测当前速度；指定后会在 320/640/960/3200/6400/9600/32000/64000/96000/320000 kHz 中筛选测试；
+- 测试尺寸是 1/8/32/512/8192 个 word；
+- 每个迭代做：
+
+  1. `write_8/32/64` + `flush()`；
+  2. `read_8/32/64`；
+  3. 校验读回数据；
+
+- 输出每个尺寸的读写 bytes/s 及标准差；
+- 数据用 `fastrand` 生成，读回逐 word 比较；失败时打印差异地址；
+- 执行前会 halt core，避免目标程序干扰。
+
+它回答的是“这个探针/速度/线材在这个芯片上能跑多少 MB/s”，不是“固件函数有多快”。高速度下的数据损坏、cable 问题、探针不支持的速度，都能通过这个命令暴露。
+
+##### 10.3.2 `probe-rs trace`
+
+`probe-rs trace <address>` 是“内存轮询”：
+
+1. attach 后不 halt；
+2. 每 50ms 读一个 `u32`；
+3. 把 `(time_ms, value)` 两个 u32 以小端写到 stdout；
+4. 由外部 `plot.py` 之类的工具画时间序列。
+
+它和硬件 trace 的区别：
+
+- 不是 ITM/SWO/ETM，不依赖 trace 组件；
+- 没有目标侧时间戳，`time_ms` 是主机从启动开始的毫秒数；
+- 50ms 的采样周期意味着可能完全漏掉短脉冲/快速变化；
+- 只读一个 `u32`，不是任意大小/多地址；
+- 读操作是同步 bus read，可能受总线/外设副作用影响。
+
+`probe-rs trace` 适合“慢慢变化的状态（温度、计数器、状态机状态）”，不适合实时信号/事件追踪。
+
+##### 10.3.3 trace、itm、profile、benchmark 的分工
+
+| 工具 | 观测对象 | 时间来源 | 是否停核 | 典型用途 |
+| --- | --- | --- | --- | --- |
+| `trace` | 一个内存地址 | 主机毫秒 | 否 | 慢变量趋势 |
+| `itm` | ITM 包（含 DWT/PC 采样） | ITM 时间戳 | 否 | 硬件事件/trace 包 |
+| `profile flat` | PC 热点 | 主机采样 | naive 是；pcsr/itm 否 | 找热点函数 |
+| `profile callstack` | 调用栈 | 主机时间 | 每次采样是 | 火焰图/调用关系 |
+| `benchmark` | 调试链路吞吐 | 主机计时 | 是（执行前） | 测探针/线材/速度 |
+
+#### 10.4 局限：ETM、TPIU、RTOS 时间轴
+
+##### 10.4.1 没有 ETM 指令 trace
+
+probe-rs 能识别 ROM table 里的 ETM 组件（`PeripheralType::Etm`），但没有：
+
+- ETM 的配置（触发、过滤、地址范围、同步）；
+- ETM 数据流合成（与 ITM 一起经 TPIU/funnel）；
+- 指令 trace 解码（分支/地址/周期）；
+- 代码覆盖率、执行路径、指令级时间线。
+
+`TraceSink::TraceMemory` 虽然注释提到 “ETM”，但当前实现实际做的是配置 TMC 并提取 **ATID 13 的 ITM 数据**；ETM 的 ATID 不参与解码。`TraceSink::Tpiu` 只配置串行 SWO 模式，不支持并行 trace port 的读取。
+
+##### 10.4.2 SWO/ITM 的物理限制
+
+- SWO 的 UART 带宽有限；ITM 到 SWO 之间缓冲很小，短时间大量 packet 会溢出；
+- `tpiu_clk`/`baud` 必须匹配目标与探针；prescaler 计算在 `tpiu_clk < baud` 时会下溢；
+- Manchester 模式下速率/编码更复杂；
+- Cortex-M0 类没有 ITM/SWO；
+- 需要探针支持 SWO，支持程度因探针而异；
+- TPIU 并行 trace 需要额外引脚和采集设备，probe-rs 当前不支持读取。
+
+##### 10.4.3 profile 的测量偏差
+
+- `flat naive` 每次采样都停核，会显著改变实时行为；
+- `flat pcsr` 是异步 PC 采样，采样点不一定代表完整执行时间分布；
+- `flat itm` 依赖 SWO 带宽，可能丢包；
+- `callstack` 每次采样都 halt + 展开 + resume，2Hz 默认值已经会对实时性有明显影响；
+- `callstack` 多核是轮流采样，不是同时采样；
+- 采样时间来自主机，不是目标周期计数器；RTT/中断/调度延迟都会进入测量；
+- DWARF 展开遇到不完整/优化后的栈可能失败，样本被丢弃；
+- frame pointer 展开依赖编译选项，否则结果不可信。
+
+##### 10.4.4 没有 RTOS 时间轴
+
+- `profile` 的样本带 PC/调用栈，但没有任务名/优先级/状态；
+- flat 只有函数热度，无法按任务/中断归因；
+- callstack 的调用栈跨任务切换时会被上下文切换打乱，无法自动恢复任务栈；
+- 没有 SystemView/Tracealyzer 那种任务/ISR/队列/信号量时间线；
+- Zephyr 目前只有日志解码，没有线程调度/内核对象视图；
+- FreeRTOS 没有任务/队列/TCB 解析。
+
+##### 10.4.5 没有覆盖/连续追踪
+
+- 没有指令级 coverage；
+- 没有分支历史/执行路径；
+- 没有连续的多核同步 trace；
+- ITM 只有 CLI/库路径，没有接入 DAP/IDE 的时间线面板；
+- 没有周期计数器/性能计数器的 CLI 展示；
+- DWT 数据 trace 只有库 API（`add_swv_data_trace`），CLI 没有对应命令；
+- 没有 ETM/PTM 的触发/过滤/解码；
+- 没有与外部 trace 工具（SystemView/Percepio/ETM 解码器）的集成。
+
+##### 10.4.6 与 RTT 的边界
+
+RTT 是“目标主动写、主机轮询”的内存通道，适合日志和交互；ITM/SWO 是“目标硬件流式输出、探针接收”，适合高频事件。两者不是替代关系：
+
+- RTT 不依赖目标 trace 组件，但依赖 RAM 和主机轮询；
+- ITM/SWO 需要目标 trace 硬件和探针支持，但不需要主机轮询 RAM；
+- probe-rs 对 RTT 的支持更完整（工具链/解码/OS 日志），对 ITM 只提供包级能力；
+- 对“高频日志”，RTT + BlockIfFull/足够大缓冲通常更实用；对“时间戳事件”，ITM 更合适。
+
+#### 10.5 本章小结
+
+- ARM trace 链路是 DWT → ITM → TPIU/SWO 或 TMC；probe-rs 能配置 DWT/ITM/TPIU/SWO/TMC、读取 SWO 字节流和 TMC FIFO，但不做 ETM 指令 trace。
+- `probe-rs itm` 只有 `memory`（TMC/ETF）和 `swo` 两个来源；输出是 ITM packet 的 Debug 形式，不做高级 printf 语义解码。
+- `probe-rs profile` 提供 flat（PC 热点：naive/pcsr/itm）和 callstack（DWARF/frame pointer）两类采样；callstack 输出 Firefox Profiler 格式。
+- `probe-rs benchmark` 测调试链路吞吐，不是固件性能；`probe-rs trace` 是 50ms 的单地址内存轮询，不是硬件 trace。
+- 当前最大缺口是 ETM 指令 trace、TPIU 并行 trace、RTOS 时间轴和连续多核同步采样；这些能力需要额外的解码器、协议和 OS 感知层。
+- 选工具的原则：看热点用 flat；看调用关系/火焰图用 callstack；看慢变量用 trace；测探针/线材用 benchmark；看 ITM 硬事件用 itm；高频日志优先 RTT + defmt/Zephyr。
+
+下一部分进入验证与质量：smoke-tester、target-gen 测试、CI 和目标覆盖率。
 
 ## 第四部分 工具与工程化
 
 ### 第 11 章 CLI 与工作流
 
-- 11.1 multicall 设计与 cargo-flash、cargo-embed 兼容外壳
-- 11.2 命令地图：烧录、调试、观测、远程
-- 11.3 cargo run runner 工作流
-- 11.4 配置系统、日志、诊断报告
-- 11.5 本地与远程一致性
-- 11.6 本章小结
+#### 11.1 multicall 设计与 cargo-flash、cargo-embed 兼容外壳
+
+##### 11.1.1 三个入口，一套实现
+
+`probe-rs-tools` 提供三个二进制：
+
+- `probe-rs`：主 CLI；
+- `cargo-flash`：Cargo 子命令外壳；
+- `cargo-embed`：Cargo 子命令外壳。
+
+`probe-rs` 在解析参数之前会做一次 multicall 检查：
+
+```rust
+if let Some(args) = multicall_check(&args, "cargo-flash") {
+    return cmd::cargo_flash::main(args, config).await;
+}
+if let Some(args) = multicall_check(&args, "cargo-embed") {
+    cmd::cargo_embed::main(args, config, utc_offset).await;
+    return Ok(());
+}
+```
+
+`multicall_check` 识别两种形式：
+
+1. 可执行文件名（`argv[0]` 的文件干）是 `cargo-flash`/`cargo-embed`；
+2. 第二个参数是 `cargo-flash`/`cargo-embed`，即 `probe-rs cargo-flash ...`。
+
+`cargo-flash` 和 `cargo-embed` 这两个独立二进制的源码非常短：
+
+1. 把 `argv[0]` 改成 `cargo-flash`/`cargo-embed`；
+2. Cargo 调用 `cargo flash` 时会注入第一个参数 `flash`，外壳把它删掉；
+3. 启动 `probe-rs`，把参数原样传过去；
+4. Unix 上用 `exec`，Windows 上 `spawn` 并等待，把退出码传回；
+5. 找不到 `probe-rs` 时打印明确提示并退出 99。
+
+因此：
+
+- `cargo flash` → Cargo 启动 `cargo-flash` → 外壳启动 `probe-rs` → `probe-rs` 识别 `cargo-flash` → 进入 `cargo_flash` 实现；
+- `cargo embed` → 同理进入 `cargo_embed`；
+- 也可以直接 `probe-rs cargo-flash ...`，等价于 `cargo flash ...` 的内核路径。
+
+这套设计的好处是**只有一个需要维护的调试/烧录实现**；代价是安装时必须同时提供 `probe-rs` 以及两个外壳二进制，且外壳依赖 PATH 中的 `probe-rs`。
+
+##### 11.1.2 cargo-flash
+
+`cargo-flash` 的职责是“构建并烧录”，不带交互 UI：
+
+- 有 `--path` 时直接烧录给定文件；
+- 没有 `--path` 时用 `CargoOptions` 调用 Cargo 构建，并用 `build_artifact` 取产物；
+- `--target` 用于推断镜像指令集（`cargo_target`），配合 `attach_probe` 做兼容性检查；
+- 烧录后支持 `--reset-halt`；
+- 支持 `--work-dir`、Cargo 参数、探针/芯片参数、下载/格式选项；
+- 支持远程 `--host`/`--token`；
+- 出错时通过 `render_diagnostics` 输出更友好的 Cargo/探针诊断，而不是只打印 anyhow 栈。
+
+`cargo-flash` 只做烧录，不负责 RTT/调试；它的价值是给“只想把程序写进芯片”的 Cargo 项目一个最短路径。
+
+##### 11.1.3 cargo-embed
+
+`cargo-embed` 比 `cargo-flash` 多了：
+
+- 交互式 RTT TUI（标签页、输入、通道格式、TCP 发布）；
+- 内嵌 GDB server 配置；
+- 更完整的 `.embed.toml` 配置和 profile；
+- 远程连接配置（`Remote.host`/`token`）。
+
+`cargo-embed` 与 `probe-rs run` 有大量重叠。README 明确说明：
+
+- `probe-rs run` 是推荐入口；
+- `cargo-embed` 预计会被逐步淘汰，新项目应优先用 `probe-rs run`。
+
+因此 `cargo-embed` 主要服务于已经使用它的旧项目，以及需要 rttui 交互功能的场景。
+
+#### 11.2 命令地图
+
+##### 11.2.1 烧录与构建
+
+| 命令 | 用途 |
+| --- | --- |
+| `probe-rs run <ELF>` | 烧录、复位、流式输出 RTT/defmt/panic；可自动切换为 embedded-test |
+| `probe-rs download` | 只下载镜像 |
+| `probe-rs verify` | 校验目标内容 |
+| `probe-rs erase` | 整片擦除 |
+| `probe-rs reset` | 复位目标 |
+| `probe-rs read` / `write` | 读写目标内存 |
+| `cargo flash` | Cargo 构建 + 烧录 |
+| `cargo embed` | Cargo 构建 + 烧录 + RTT/GDB/TUI |
+
+`run` 与 `download` 的区别：`run` 会建立监控循环、处理 RTT/半主机/测试协议，并在固件退出时返回；`download` 只做烧录，不进入运行监控。
+
+##### 11.2.2 调试
+
+| 命令 | 用途 |
+| --- | --- |
+| `probe-rs dap-server` | DAP 后端（VSCode 等） |
+| `probe-rs gdb` | GDB server |
+| `probe-rs debug` | 终端里的基础调试器，复用 DAP 适配器 |
+| `probe-rs mi info/meta` | 机器可读 JSON，不是 GDB/MI |
+
+`probe-rs debug` 的“调试器”指的是请求/事件循环，不是完整的 IDE；复杂变量/断点体验仍以 DAP 前端为主。
+
+##### 11.2.3 观测
+
+| 命令 | 用途 |
+| --- | --- |
+| `probe-rs attach` | 连接已运行目标，输出 RTT/日志 |
+| `probe-rs trace` | 50ms 周期轮询一个内存地址 |
+| `probe-rs itm` | ITM trace（SWO 或片上 trace memory） |
+| `probe-rs profile` | flat/callstack 采样 |
+| `probe-rs benchmark` | 探针/链路吞吐 |
+| `probe-rs chip` / `info` / `list` | 目标/探针信息 |
+| `probe-rs complete` | shell 补全 |
+
+这些命令里，`trace`/`itm`/`benchmark`/`profile` 当前不是远程命令，需要本地探针访问；`attach`/`run`/`info` 等可以通过 RPC 远程执行。
+
+##### 11.2.4 远程与工具
+
+| 命令/选项 | 用途 |
+| --- | --- |
+| `probe-rs serve` | 启动远程 RPC server |
+| `--host` / `--token` | 连接远程 server |
+| `probe-rs mi meta` | 版本/构建元数据 JSON |
+| `probe-rs mi info` | 自动识别的芯片名 JSON |
+
+`probe-rs serve` 是 server，不是客户端；其余远程工作通过全局 `--host`/`--token` 完成。具体 RPC 细节见第 12 章。
+
+#### 11.3 cargo run runner 工作流
+
+##### 11.3.1 配置方式
+
+在 `.cargo/config.toml` 中给目标加 runner：
+
+```toml
+[target.'cfg(all(target_arch = "arm", target_os = "none"))']
+runner = "probe-rs run --chip nRF52840_xxAA"
+```
+
+之后：
+
+```bash
+cargo run
+```
+
+Cargo 会：
+
+1. 构建目标二进制；
+2. 用 `runner` 命令 + 构建出的 ELF 路径作为参数运行；
+3. 等待 runner 退出，并传递退出码。
+
+于是 `probe-rs run` 同时承担：
+
+- 烧录；
+- 复位/启动；
+- RTT/defmt 解码；
+- 半主机/控制台；
+- embedded-test 测试模式；
+- 固件退出码到 Cargo 退出码的映射。
+
+##### 11.3.2 与 probe-rs 配置的关系
+
+runner 里的参数是**命令行参数**，不是 `.probe-rs` 配置的替代品：
+
+- 芯片名可以通过 `--chip` 给出，也可以通过 ELF 的 `.probe-rs.chip` 元数据给出；
+- 探针选择/速度/协议可以来自命令行、探针表或 presets；
+- `probe-rs` 的 `--preset`/`.probe-rs` 配置对 runner 同样生效；
+- runner 的 `cargo` 参数（例如 `--release`、`--target`）由 Cargo 处理，不是传给 `probe-rs`。
+
+对于多目标/多芯片项目，可以按 target cfg 写多个 runner，或者用 presets 区分探针。
+
+##### 11.3.3 优缺点
+
+优点：
+
+- 一个命令覆盖“构建 → 烧录 → 运行 → 看日志”；
+- 与 Cargo 的目标构建、profile、feature 选择完全一致；
+- 退出码语义清晰：固件正常退出 → Cargo 成功；异常/错误 → 非零。
+
+注意点：
+
+- `probe-rs run` 是二进制，必须能从 Cargo 的 PATH 找到；
+- runner 配置是 Cargo 配置，不是 probe-rs 配置；
+- `cargo run` 不会自动追加 `--probe`；多探针环境需在 runner 参数或 `.probe-rs` 探针表/配置中指定；
+- 如果固件停在非半主机断点/异常，`probe-rs run` 会把它当作意外停止并返回错误，不会进入交互式调试；需要调试时应改用 DAP/GDB/`probe-rs debug`；
+- 不是所有目标/固件都支持 RTT/defmt；没有 RTT 时 `run` 只做烧录/运行，不会报错退出。
+
+#### 11.4 配置系统、日志与诊断报告
+
+##### 11.4.1 `.probe-rs` 配置
+
+`load_config` 会在以下位置查找 `.probe-rs.toml`、`.probe-rs.json`、`.probe-rs.yaml`/`.yml`：
+
+1. 用户 home 目录；
+2. `probe-rs` 可执行文件所在目录；
+3. 当前工作目录。
+
+后面的文件覆盖前面的配置。注意：`load_config` 的注释提到会搜索 cwd 及其父目录，但当前实现只显式加入了 `.`（以及 home/可执行文件目录）；如果依赖父目录配置文件，需要以实际行为为准。配置结构：
+
+```toml
+# 远程 server 的配置（remote feature）
+[server]
+address = "0.0.0.0"
+port = 3000
+
+[[server.users]]
+name = "alice"
+token = "..."
+access = "all"
+
+# 命令行快捷参数
+[presets.default]
+chip = "nRF52840_xxAA"
+probe = "0d28:0204"
+
+[presets.release]
+chip = "nRF52840_xxAA"
+# ...
+
+# 按探针 selector 的配置
+[probes."0403:6010-1"]
+speed = 4000
+protocol = "swd"
+
+[probes."1a86:55dd"]
+protocol = "swd"
+reset_line_connected = true
+```
+
+##### 11.4.2 presets
+
+`presets` 是一个 `HashMap<String, HashMap<String, Value>>`，每个 preset 是一组 `--key=value` CLI 参数：
+
+- `--preset <name>` 选择 preset；
+- 如果配置里有 `default` 且没有显式 `--preset`，使用 `default`；
+- 用户显式给出的 CLI 参数优先，不会被 preset 覆盖；
+- preset 会先被验证是否对当前子命令合法，再追加到参数列表；
+- 环境变量的优先级按帮助说明：显式命令行 > preset > 环境变量。
+
+preset 适合固化“芯片 + 探针 + 速度 + 常用参数”，避免每次输入长命令。
+
+##### 11.4.3 探针表
+
+`probes` 的 key 是 `DebugProbeSelector`（`VID:PID`、`VID:PID:serial`、`VID:PID-interface`）：
+
+- `speed`：默认速度；
+- `protocol`：`swd`/`jtag`；
+- `reset_line_connected`：是否接了 nRESET；
+- `driver`：CH347/FTDI 驱动专属配置（例如 FTDI 的 UART 通道选择）；
+- `serial`：目标串口的 baud/DTR/RTS/替代 USB 串口或 OS 设备名。
+
+**探针表属于 server 所在机器**：远程模式下，客户端只能请求打开某个探针/串口，不能改变 server 端驱动配置或串口参数。这避免了远程用户推断/篡改实验台硬件连接。
+
+##### 11.4.4 cargo-embed 的独立配置
+
+`cargo-embed` 使用 `.embed.toml`/`Embed.toml`（及 `.local` 变体）和 figment profile：
+
+- 配置中包含 RTT、GDB、flashing、probe、chip、远程连接等；
+- 支持 `--config-file`、`--preset`；
+- 与 `.probe-rs` 配置是两套格式/语义，迁移时需要注意。
+
+##### 11.4.5 日志
+
+全局选项：
+
+- `--log-file <path>`：写日志到指定文件；
+- `--log-to-folder`：写日志到 default data directory，保留最近 20 个 `.log` 文件；
+- `--report` 存在时强制启用日志文件。
+
+日志实现：
+
+- 控制台输出是 compact format，不带时间，写入时避开 progress bar/REPL prompt；
+- 文件输出是 JSON，包含 file、line、span 事件；
+- 默认日志级别来自 `RUST_LOG`，没有设置时默认 `WARN`；
+- 某些子命令（如 `cargo-flash --log`）提供显式级别参数；显式默认值会覆盖 `RUST_LOG`；
+- 日志和终端输出都通过 `ProgressBarWriter`/`PROMPT_WRITER` 与进度条/交互提示协调。
+
+##### 11.4.6 诊断报告
+
+`--report [PATH]` 是全局选项：
+
+- 不带路径时默认 `./report.zip`；
+- 只有在命令失败时才生成；
+- 只对本地会话生成；远程错误直接返回，不打包报告；
+- 如果指定 `--report`，会自动启用日志文件。
+
+zip 内容：
+
+```text
+meta.json   版本、commit、arch、os、命令、ELF 路径、日志路径、错误
+elf.elf     命令涉及的 ELF（如果有）
+log.txt     日志文件（如果有）
+```
+
+生成后打印 `https://github.com/probe-rs/probe-rs/issues/new?...`，把 report JSON 作为 issue body 的一部分。
+
+使用注意：
+
+- 报告包含 ELF、完整命令和日志，可能含源码路径/符号信息；上传前应检查；
+- 远程模式下没有 report，需要先在客户端保存日志/输出；
+- `--report` 不是“自动修复”，只是把定位问题需要的现场信息打包。
+
+#### 11.5 本地与远程一致性
+
+##### 11.5.1 同一套 RPC 路径
+
+`probe-rs` 的行为由 `run_app` 统一：
+
+- 本地：创建一个进程内 RPC server（`RpcApp::create_server(16, ProbeAccess::All, ProbeBroker, HostFiles::Allow)`），再用 `RpcClient::new_local_from_wire` 连接；
+- 远程：`--host` 连接 `probe-rs serve`，带可选 token；
+- 两种情况下，子命令拿到的都是同一个 `RpcClient`/`SessionInterface`，因此烧录、调试、RTT 等业务逻辑不需要分叉。
+
+本地路径的价值：
+
+- 不需要真的监听端口；
+- 和远程走相同的 handler、schema 与限制；
+- 测试可以用同样的 RPC 机制注入 `FakeProbe`。
+
+##### 11.5.2 哪些命令支持远程
+
+`Subcommand::is_remote_cmd` 当前包括：
+
+- `list`、`read`、`write`、`reset`、`chip`、`info`；
+- `download`、`attach`、`run`、`erase`、`verify`；
+- `debug`、`dap-server`；
+- `mi info`（但 `mi meta` 是本地命令）。
+
+不包含：
+
+- `gdb`（GDB stub 当前使用本地 RPC server）；
+- `trace`、`itm`、`benchmark`、`profile`（需要本地探针/Registry/Lister 访问）；
+- `complete`、`serve`；
+- `mi meta`（本地元数据）。
+
+`cargo-flash` 和 `cargo-embed` 有自己的 `--host`/`--token` 支持；`cargo-flash` 通过 RPC 完成构建产物上传与烧录，`cargo-embed` 通过远程配置使用 server。
+
+##### 11.5.3 本地与远程的差异点
+
+| 维度 | 本地 | 远程 |
+| --- | --- | --- |
+| 探针访问 | 进程内 `ProbeAccess::All` | 按 server 用户权限（All/Allow/Deny） |
+| 半主机文件访问 | `HostFiles::Allow` | `HostFiles::Deny` |
+| 文件上传 | 不读本地文件，server 直接读路径 | 客户端上传（内容寻址缓存） |
+| 报告 | 可生成 `--report` | 不生成 |
+| 探针表/串口配置 | 当前机器 | server 机器的配置，客户端不可改 |
+| 会话共享 | 一个进程内多个子系统可共享 | 不同 RPC 连接各自拥有会话，靠 broker 序列化探针 |
+| 命令集合 | 全部 | 仅 `is_remote_cmd` 标记的命令（以及 DAP 特殊路径） |
+
+因此，“本地和远程用同一套实现”不等于“所有命令在远程都有相同语义”。远程更多是一个**探针/会话代理**，不是把整个客户端环境搬过去。
+
+##### 11.5.4 远程使用示例
+
+```bash
+# server（实验台主机）
+probe-rs serve
+
+# 客户端
+probe-rs run --host ws://lab-host:3000 --token "$TOKEN" --chip nRF52840_xxAA app.elf
+probe-rs dap-server --host ws://lab-host:3000 --token "$TOKEN"
+```
+
+支持 `ws://`、`wss://`、`ssh://`、`socket://` 形式的 `--host`；认证、探测租约和文件上传见第 12 章。
+
+#### 11.6 本章小结
+
+- `probe-rs`/`cargo-flash`/`cargo-embed` 共享一套实现，后两者是薄外壳；`cargo run` runner 直接调用 `probe-rs run`，是另一条更简单的集成路径。
+- 命令地图覆盖烧录、调试、观测、远程和工具；`run` 是主入口，`cargo-embed` 是旧交互入口，TUI 能力正在被 `probe-rs run` 取代。
+- `.probe-rs` 配置支持 presets 和探针表，`cargo-embed` 另有 `.embed` 配置；探针/串口配置属于 server 端。
+- 日志写入 JSON 文件，诊断报告打包 meta/ELF/log/error；报告只在本地生成，且包含敏感/大文件，上传前要检查。
+- 本地命令通过进程内 RPC，远程命令通过相同协议；但远程命令集合是 `is_remote_cmd` 的子集，`gdb`/`trace`/`itm`/`profile`/`benchmark` 等当前仍要求本地执行。
+
+下一章展开 RPC 与远程调试，说明 postcard-rpc、schema 校验、传输方式、鉴权、probe broker 和上传缓存。
 
 ### 第 12 章 RPC 与远程调试
 
