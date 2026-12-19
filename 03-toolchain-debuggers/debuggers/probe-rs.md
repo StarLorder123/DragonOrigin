@@ -4141,22 +4141,777 @@ probe-rs dap-server --host ws://lab-host:3000 --token "$TOKEN"
 
 ### 第 12 章 RPC 与远程调试
 
-- 12.1 postcard-rpc 协议与 schema 校验
-- 12.2 transport：WebSocket、Unix socket、SSH、memory
-- 12.3 probe-rs serve：鉴权、probe broker、租约
-- 12.4 客户端与上传缓存
-- 12.5 多用户与 CI 场景
-- 12.6 本章小结
+#### 12.1 postcard-rpc 协议与 schema 校验
+
+##### 12.1.1 分层
+
+```text
+probe-rs-tools (CLI/DAP/GDB)
+        │  typed client methods
+probe-rs-rpc-client
+        │  postcard-rpc client
+        │  transport: memory / websocket / unix / ssh
+        ▼
+probe-rs-tools RPC server (RpcApp)
+        │  handlers → Session / Core / Probe
+        ▼
+probe-rs core / probe drivers
+```
+
+相关 crate：
+
+| crate | 作用 |
+| --- | --- |
+| `probe-rs-rpc` | wire 类型、endpoint/topic 定义、传输实现、错误/状态类型 |
+| `probe-rs-rpc-client` | `RpcClient`、`SessionInterface`、`CoreInterface`、SSH/上传缓存/schema 校验 |
+| `probe-rs-tools` | 服务端 handler、`RpcApp`、`ProbeBroker`、`probe-rs serve` |
+| `probe-rs` | 被 RPC handler 调用的核心库 |
+
+`probe-rs-rpc` 用 `postcard_rpc::endpoints!` 和 `topics!` 宏声明接口：
+
+```rust
+endpoints! {
+    list = ENDPOINT_LIST;
+    | EndpointTy | RequestTy | ResponseTy | Path |
+    | ...
+    | FlashEndpoint | FlashRequest | NoResponse | "flash/flash" |
+    | CoreHaltEndpoint | CoreHaltRequest | CoreInfoResponse | "core/halt" |
+    ...
+}
+
+topics! {
+    list = TOPICS_OUT_LIST;
+    direction = TopicDirection::ToClient;
+    | TargetInfoDataTopic | InfoEvent | "info/data" | |
+    | ProgressEventTopic  | ProgressEvent | "flash/progress" | |
+    | RttTopic            | RttEvent | "rtt" | |
+    | SemihostingTopic    | SemihostingEvent | "semihosting" | |
+    | SerialTopic         | SerialEvent | "serial" | |
+}
+```
+
+接口面大致分：
+
+- `probe/*`：列出/选择/attach 探针；
+- `cores/*`、`core/*`：halt/resume/status、寄存器、step、断点、vector catch、core dump、反汇编、semihosting；
+- `memory/*`：8/16/32/64 位读写和字节读写；
+- `flash/*`：创建 loader、加载区域、烧录、擦除、校验、启动；
+- `monitor`：运行循环、RTT/半主机/串口事件；
+- `stack_trace/*`、`debug_state/*`：栈跟踪、变量、SVD、断点解析、调试信息加载；
+- `tests/*`：embedded-test 列表/运行/kickoff；
+- `temp_file/*`：远程文件上传；
+- `chips/*`、`target/*`、`info`、`reset*`：目标/注册表/信息。
+
+##### 12.1.2 序列化与 schema 校验
+
+`postcard-rpc` 用 postcard 二进制序列化，请求/响应类型通过 `postcard-schema` 生成 schema：
+
+- 客户端有一套由 `ENDPOINT_LIST`/`TOPICS_IN_LIST`/`TOPICS_OUT_LIST` 生成的期望 schema；
+- 远程连接建立后调用 `check_compatibility`（本地 in-process 由同一构建生成，测试中会显式校验）；
+- 客户端请求服务端的 `get_all_schemas`，服务端通过 subscription 推送所有 type/endpoint/topic 记录；
+- 客户端据此构造实际 `SchemaReport`；
+- 比较规则：
+
+| 维度 | 比较方式 |
+| --- | --- |
+| types | 类型集合完全相同 |
+| endpoints | path + request/response key 完全匹配（忽略列表顺序） |
+| inbound topics | path + key 完全匹配 |
+| outbound topics | path + key 完全匹配 |
+
+不匹配返回 `ClientError::IncompatibleServer`。
+
+这里没有单独的“协议版本号”字段：
+
+- 兼容性完全由**类型/接口的 schema 指纹**决定；
+- 类型布局改变、字段增删、endpoint 增删都会导致不兼容；
+- 如果类型相同但语义变了（例如同一个 `u32` 字段含义改变），schema 校验无法发现；
+- 因此客户端和服务端通常应来自同一版本；跨版本部署要自己保证语义兼容。
+
+本地 server 也有一套相同 schema；测试会验证 in-process server 与 client schema 一致。
+
+##### 12.1.3 分帧与限制
+
+传输层在每条消息前加 little-endian `u32` 长度：
+
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `MAX_LOGIN_LEN` | 4 KiB | 登录/认证阶段单条消息最大长度 |
+| `MAX_REQUEST_LEN` | 1 MiB | 登录后 server 接受的最大客户端消息 |
+| `MAX_REPLY_LEN` | 256 MiB | 客户端接受的最大 server 消息 |
+| reply piece | 1 MiB | WebSocket 回复分片大小，便于在分片间发 ping |
+| upload chunk | 512 KiB | 文件上传分块大小 |
+| `SERVER_DEPTH` | 16 | server 请求通道深度 |
+| `CLIENT_TIMEOUT` | 30 s | WebSocket ping/读取超时 |
+
+客户端发送大文件时分块；server 用 `Deframer` 处理任意 chunk 切分/合并，并检查前缀长度，超限则断开。WebSocket 连接期间每 1/3 超时时间 ping 一次，连续无响应会被断开。
+
+##### 12.1.4 错误与取消
+
+- endpoint 的返回类型是 `RpcResult<T>`，错误通常是字符串（`RpcError`），跨 RPC 后丢失强类型错误的具体 variant；
+- 大文件/长时间操作通过 blocking task 执行，避免阻塞 RPC 事件循环；
+- client 可以发送 outbound `cancel` topic；连接断开时 `RpcContext::drop` 会取消该连接的 token，从而释放 session 和 probe lease；
+- RPC 是“控制面 + 事件流”，不是通用 HTTP/REST；请求-响应与订阅 topic 的模型更适合调试器。
+
+#### 12.2 传输层
+
+##### 12.2.1 四种传输
+
+| 传输 | 入口 | 适用场景 | 关键点 |
+| --- | --- | --- | --- |
+| memory | 进程内 channels | 本地命令、测试 | 无网络/认证；server 与 client 同进程 |
+| WebSocket | `ws://`、`wss://` | 局域网/实验台 | `/worker` endpoint；challenge 认证；可选 TLS（需外部终止） |
+| SSH | `ssh://` | 跨机器、免暴露端口 | 启动 `ssh -W`，通过 stdio 跑 WebSocket |
+| Unix socket | `socket://` | 本机隔离/容器 | 文件系统权限；无 token 认证；Unix only |
+
+##### 12.2.2 WebSocket
+
+- server 用 Axum 提供 `/` 状态页（未认证）和 `/worker` WebSocket；
+- server 在升级响应里带 `Probe-Rs-Challenge` 头；
+- 客户端在第一条二进制消息中返回 `SHA-512(challenge + token)`；
+- 认证通过后，才创建 `RpcApp`，channel depth 16；
+- 支持 `ws://` 和 `wss://`；`wss` 由客户端 rustls 连接；
+- **客户端的 TLS 校验器当前是 `NoCertificateVerification`（代码注释 TODO: implement something more secure）**；
+- server 本身只提供明文 `ws`，TLS 需要反向代理/SSH 隧道；
+- `ws` URL 可以带路径，用于反向代理前缀；
+- `User-Agent` 会被写入请求，供 server/日志识别。
+
+##### 12.2.3 SSH
+
+`ssh://[user@]destination[:port]` 的实现：
+
+1. 用 `ssh <destination> -W 127.0.0.1:<port>` 启动子进程；
+2. 默认 port 是 3000；
+3. 把 child 的 stdin/stdout 拼成一个双向流；
+4. 在这个流上完成 WebSocket 握手与 challenge 认证；
+5. 连接生命周期内保持 ssh 进程；drop 时 kill；
+6. 收集 ssh stderr 的最后几行用于错误报告。
+
+它有意不传额外 SSH 参数（identity、jump host、端口 22 等），全部依赖用户的 ssh config。要求 server 在远端监听 loopback；如果 server 监听的是 `0.0.0.0` 也可通过 `127.0.0.1` 隧道到达，但更推荐只监听 loopback。
+
+##### 12.2.4 Unix socket
+
+- server 配置里用 `address = "socket:///path"` 选择 Unix socket；
+- 监听后把 socket 权限设为 `0660`；
+- 客户端 `socket:///path` 直接建立 `UnixStream` 并进入 RPC（没有 challenge/token）；
+- 每个连接同样是新的 `RpcApp`，`ProbeAccess::All`、`HostFiles::Deny`；
+- 仅 Unix 平台；
+- 安全边界是文件系统权限和运行用户，不是 RPC 认证。
+
+##### 12.2.5 memory 与本地模式
+
+本地命令不监听端口：
+
+- `RpcApp::create_server` 创建双向 channel；
+- `RpcClient::new_local_from_wire` 直接绑定；
+- 没有认证/分帧/网络超时开销；
+- `is_localhost` 为 true；
+- 文件不上传，server 直接读本地路径。
+
+##### 12.2.6 本地/远程判断
+
+`RpcClient` 的 `is_localhost` 只在 in-process 模式设置。常规的远程连接**即使目标是 localhost 也会上传文件**，因为端口转发/容器/远程代理场景下，文件路径不一定是 server 可见的路径；代码注释明确说明不做 localhost 特判。
+
+#### 12.3 probe-rs serve：鉴权、probe broker 与租约
+
+##### 12.3.1 启动与配置
+
+```bash
+probe-rs serve
+```
+
+`ServerConfig`：
+
+- `users: Vec<ServerUser>`；
+- `address`（默认 `0.0.0.0`）；
+- `port`（默认 `3000`）；
+- `cycle_power`（部分 Linux 测试台用，调用 `pwr::power_enable`）。
+
+`ServerUser`：
+
+- `name`；
+- `token`；
+- `access: ProbeAccess`（默认 `All`）。
+
+启动时：
+
+- 没有用户只警告，不拒绝启动；
+- 创建 `ProbeBroker` 并传入 probe table；
+- TCP 或 Unix socket；
+- 状态页 `/` 显示已连接探针和版本。
+
+##### 12.3.2 认证与授权
+
+WebSocket 认证：
+
+1. server 生成 64 字节随机 challenge，Base64 编码放在 `Probe-Rs-Challenge`；
+2. 客户端发送 `SHA-512(challenge + token)`；
+3. server 遍历配置的 users，比较哈希；
+4. 命中后记录 `User <name> connected`，创建 `RpcApp`。
+
+特点/限制：
+
+- 没有用户名请求，token 直接决定用户；
+- challenge 用来防重放，不是 TLS 证书；
+- token 在配置中以明文保存；
+- server 本身不加密通道；
+- 认证失败只记录 warning 并关闭；
+- 没有看到显式的速率限制或恒定时间比较；
+- 状态页是公开的，会暴露探针列表和版本。
+
+**远端必须用可信网络或额外保护**：SSH 隧道、只监听 loopback、反向代理 TLS、严格的防火墙。客户端的 `wss` 证书校验被禁用，因此不能把“wss”直接当成安全保证。
+
+授权由 `ProbeAccess` 控制：
+
+```rust
+enum ProbeAccess {
+    All,
+    Allow(Vec<DebugProbeSelector>),
+    Deny(Vec<DebugProbeSelector>),
+}
+```
+
+- `LimitedLister` 在 list/open 时按 selector 过滤；
+- selector 的覆盖规则与普通探针选择一致；
+- **`ServerUser.access` 的 serde 默认是 `All`**，如果省略，用户拥有所有探针权限；最小权限部署应显式写 Allow/Deny。
+
+##### 12.3.3 探针 broker 与租约
+
+`ProbeBroker` 是进程内 per-probe 队列：
+
+- 以 `DebugProbeSelector` 为 key；
+- 每个 lane 有 `occupied` 标志和 FIFO waiter 队列；
+- `acquire` 返回 `ProbeLease`；
+- `ProbeLease::drop` 把探针交给下一个 waiter 或释放；
+- waiter 的 future 被 drop 时会从队列移除；
+- 没有内置超时；调用方通过 `open_with_retry` 的 `wait_for_probe` 设置等待上限；
+- 不同 selector 的探针互不阻塞。
+
+`open_with_retry` 的流程：
+
+1. 在取消 token 与 `wait_for_probe` 的 `select!` 下等待 lease；
+2. 得到 lease 后循环尝试打开探针/attach；
+3. 探针暂时不可用（例如刚复位、重新枚举）时重试，直到真正失败或超时；
+4. 成功后把 lease 返回给调用方，随 session 一起保存；
+5. 超时返回 `ProbeInUse`；
+6. 连接取消时返回 cancelling error，并释放 waiter/lease。
+
+这样：
+
+- 同一探针同时只有一个 session 持有；
+- 请求按先来后到排队；
+- 探针暂时消失/重新枚举不会被立即判定为永久失败；
+- 连接断开/请求取消会自动释放。
+
+##### 12.3.4 连接级状态与会话
+
+server 为每个 WebSocket/Unix 连接创建独立的 `RpcApp`：
+
+- 该连接自己的 channel、session map、object storage；
+- session/core 对象不会被其他 RPC 连接直接共享；
+- 多个连接可以同时存在，但同一个探针由 broker 串行化；
+- `ProbeAccess` 限制可见/可打开的探针；
+- `HostFiles::Deny` 使目标通过半主机访问 server 主机文件的请求被拒绝；
+- 远程文件上传是显式的 temp-file endpoint，不是让 target 直接读主机任意路径；
+- DAP 的远程模式还有一层 base64 上传（程序/SVD/chip YAML），由 DAP server 物化后交给它的 RPC 连接。
+
+因此 `probe-rs serve` 是“多连接、每连接独立会话、探针独占租约”的模型，不是“多用户共享同一个 Session”的模型。
+
+##### 12.3.5 server 的静态/运行时限制
+
+- 请求消息最大 1 MiB；
+- 登录前 4 KiB；
+- WebSocket 回复 1 MiB 分片；
+- 30 秒 ping/读超时；
+- RPC 请求 channel 深度 16；
+- 无 job scheduler、无配额、无磁盘配额；
+- 上传临时文件在连接生命周期内保留，不自动按大小淘汰；
+- `cycle_power` 是粗粒度的测试台控制。
+
+#### 12.4 客户端与上传缓存
+
+##### 12.4.1 RpcClient
+
+`probe-rs-rpc-client` 提供：
+
+- `RpcClient`：连接、schema 校验、请求/订阅；
+- `SessionInterface`：在 client 侧对 session 的封装；
+- `CoreInterface`：core 操作封装；
+- 上传、load_debug_info、RTT/test/DAP 相关高层方法。
+
+`connect(connection_string, token, user_agent)` 根据前缀分发：
+
+- `socket://` → Unix；
+- `ssh://` → SSH 隧道；
+- 其他 → WebSocket（ws/wss）；
+- 远程连接后做 schema 兼容性检查（`ensure_compatible`/`check_compatibility`）；本地 in-process 由同一构建生成，测试中会显式校验。
+
+##### 12.4.2 文件上传
+
+远程文件上传的步骤：
+
+1. `resolve_upload(path)` 规范化路径、读取整个文件、计算 SHA-256；
+2. 如果是本地/in-process 会话，返回原路径（仍然计算了内容哈希，但不创建远程临时文件；`upload_file` 另有本地快速路径，不读取文件）；
+3. 如果远程且缓存命中 `(canonical_path, content_hash)`，复用上次的远程路径；
+4. 否则调用 `CreateTempFile` 创建一个 server 临时文件；
+5. 以 512 KiB 分块调用 `AppendFile`；
+6. 上传成功后把 `(path, hash) -> remote_path` 记入连接级 `UploadCache`；
+7. 失败不写缓存；后续重试会重新上传。
+
+缓存特性：
+
+- key 同时包含 canonical path 和内容哈希，路径相同但内容变了会重新上传；
+- 相同内容、不同路径不共享；
+- 不淘汰；server 在每个连接生命周期内保留上传的临时文件；
+- 文件在连接结束后由 server 临时文件机制清理；
+- 上传发生在客户端本地，server 无需访问客户端文件系统；
+- `resolved_upload.content_hash` 便于调用方判断内容是否变化。
+
+DAP 的使用场景：
+
+- 二进制、SVD、调试信息等通过 `resolve_upload`/`upload_file`；
+- `remote_server_mode` 下 DAP 客户端把二进制/SVD/chip YAML 以 base64 发给 DAP server，DAP server 物化后再通过 RPC 上传到 probe-rs server；
+- DAP server 本身始终经由 RPC 访问目标，不直接持有 `Session`。
+
+##### 12.4.3 上传与本地路径的差异
+
+| 场景 | 文件来源 | 上传路径 |
+| --- | --- | --- |
+| 本地 `is_localhost` | server 直接读本地路径 | 无 |
+| 远程 `ws/ssh` | 客户端读文件、分块上传 | temp file endpoint |
+| 远程 `socket` | 客户端读文件、分块上传 | temp file endpoint |
+| DAP 远程模式 | 客户端 base64 → DAP server → RPC 上传 | 两层 |
+| GDB `load` | GDB 自己发内存/Flash 数据 | 不走文件上传 |
+
+注意：本地模式即使文件很大也不会走上传缓存；远程模式上传缓存是连接级的，另一个客户端连接不会复用这些临时路径。
+
+##### 12.4.4 失败处理
+
+- 上传请求失败不会污染缓存；
+- schema 不兼容会在连接阶段直接失败；
+- server 侧 handler panic 会由 `RpcApp` 的 panic handler 捕获并转换成 RPC 错误（具体错误文本可能丢失类型）；
+- 连接断开时 `RpcContext::drop` 取消所有请求，释放 session/lease；
+- `ProbeInUse`/`TargetAttachFailed` 等 attach 错误会作为结构化 `AttachResult` 返回（有些错误跨 RPC 后成为字符串）。
+
+#### 12.5 多用户与 CI 场景
+
+##### 12.5.1 多用户模型
+
+- 一个 `probe-rs serve` 可配置多个 `ServerUser`；
+- 每个用户一个 token + `ProbeAccess`；
+- 多个客户端连接可同时存在；
+- 同一探针的访问由 broker 排队；
+- 不同探针可以并行；
+- 每个连接独立的会话/对象/上传临时文件；
+- 没有跨连接的会话共享。
+
+典型场景：
+
+```text
+CI runner ─┐
+          ├─ probe-rs serve ── probe A / probe B
+开发者    ─┘
+```
+
+CI job 使用自己的连接和 token，多个 job 需要不同探针才能并行；同一个探针需要排队。
+
+##### 12.5.2 CI
+
+适合：
+
+- 自托管 runner 上的硬件测试；
+- 统一管理实验台探针；
+- 远程烧录/运行/DAP；
+- `cycle_power` 控制测试台电源（对应环境支持时）；
+- 客户端上传固件/SVD，不需要把测试机文件系统暴露给 server。
+
+需要注意：
+
+- 没有分布式 job 调度/租约超时；只靠 broker 的 FIFO 队列和 attach wait；
+- job 长时间占用探针会阻塞其他人；需要外部超时/取消机制；
+- server 的 `ProbeAccess` 默认 All，CI 必须显式配置 Allow/Deny；
+- 上传文件占 server 磁盘，连接结束才会清理；
+- 日志/报告不能通过远程 `probe-rs --report` 生成；
+- 远程 server 本身没有 TLS/限流/审计。
+
+##### 12.5.3 安全清单
+
+| 项 | 现状 | 建议 |
+| --- | --- | --- |
+| 传输加密 | server 明文 ws；wss 客户端跳过证书校验 | 用 SSH 隧道/回环/可信反向代理，别直接暴露公网 |
+| 认证 | challenge + SHA-512(token) | 使用高熵 token；避免把 token 放日志/命令历史 |
+| 授权 | 每用户 ProbeAccess | 显式 Allow/Deny；不要依赖默认 All |
+| Unix socket | 无 token，0660 | 控制目录/用户权限；不要把 socket 暴露给不可信用户 |
+| 主机文件 | 远程 HostFiles::Deny | 需要文件传输用显式上传，不开放半主机主机路径 |
+| 状态页 | 无认证 | 限制网络访问 |
+| 资源 | 无配额/调度 | 外部限流、单 job 超时、探针使用规范 |
+| 版本 | schema 校验 | client/server 同版本部署；不要混用不同语义版本 |
+
+#### 12.6 本章小结
+
+- probe-rs 的 RPC 是 postcard-rpc 的 typed endpoint + topic 模型；本地和远程共用 handler，CLI/DAP/GDB 的底层操作都是 RPC。
+- 兼容性通过完整 schema（类型集、endpoint、topic）校验，没有显式协议版本号；schema 相同但语义变化不会被发现。
+- 传输层覆盖 memory/WebSocket/SSH/Unix；各自认证/加密/权限模型不同，WebSocket 自定义 challenge 认证和客户端跳过证书校验是当前主要安全限制。
+- `probe-rs serve` 用 `ProbeBroker` 做 per-probe FIFO 独占租约；连接级会话不共享；远程 HostFiles 禁用；`ProbeAccess` 控制探针可见性。
+- 远程文件上传采用内容哈希缓存和临时文件 endpoint；上传只在远程模式发生，缓存只在连接生命周期内有效。
+- 多用户/CI 场景下，server 是探针 broker + 会话代理，不是完整的作业调度器/多租户平台；需要外部调度、访问控制和网络安全。
+
+下一章进入平台/厂商插件：probe-rs-espressif、probe-rs-linux、probe-rs-zephyr、probe-rs-meta、probe-rs-mi，以及新增厂商的接入路径。
 
 ### 第 13 章 平台与厂商插件
 
-- 13.1 probe-rs-espressif：ESP USB-JTAG、镜像格式、芯片序列
-- 13.2 probe-rs-linux：gpiod、spidev 模拟 SWD
-- 13.3 probe-rs-zephyr：字典式日志解码
-- 13.4 probe-rs-meta：ELF 元数据注入
-- 13.5 probe-rs-mi：机器接口
-- 13.6 插件设计模式与接入新厂商的路径
-- 13.7 本章小结
+#### 13.1 probe-rs-espressif
+
+##### 13.1.1 插件注册
+
+`probe-rs-espressif::register_plugin()` 注册：
+
+```rust
+plugin::Plugin {
+    vendors: &[&Espressif],
+    image_formats: &[&IdfLoaderFactory],
+    targets: &targets(),
+    probe_drivers: &[&EspUsbJtagFactory],
+}
+```
+
+其中：
+
+- `targets()` 从构建期生成的 `targets.bincode` 解码 ESP 目标（13 个 ESP 目标文件，见第 5 章）；
+- `Espressif` 实现 `Vendor`；
+- `IdfLoaderFactory` 提供 `idf` / `esp-idf` / `espidf` 镜像格式；
+- `EspUsbJtagFactory` 提供 ESP USB-JTAG 探针驱动。
+
+`probe-rs` 主二进制在启动时无条件调用 `probe_rs_espressif::register_plugin()`；`smoke-tester` 也调用它。库使用者需要自己在启动时注册，否则 ESP 目标/格式/探针不会进入全局注册表。
+
+##### 13.1.2 USB-JTAG 探针
+
+EspUsbJtagFactory 打开的是芯片内置 USB JTAG（或 ESP-USB-Bridge）：
+
+- USB VID `0x303A`；
+- PID `0x1001`（内置 USB-Serial-JTAG）和 `0x1002`（bridge）；
+- 接口 class/subclass/protocol 为 `0xFF/0xFF/0x01`；
+- 只支持 `WireProtocol::Jtag`；
+- 提供 RISC-V（JTAG DTM）和 Xtensa（Xtensa communication interface）builder；
+- `target_serial()` 返回内置 USB-Serial-JTAG 的 CDC-ACM 串口（对 bridge PID 不提供）；
+- 复位通过 USB 协议控制 chip 内部 reset；
+- 读取设备 capability 获取 base speed、divider 范围。
+
+限制：
+
+- `set_speed` 目前是 TODO，没有真正配置分频；报告的速度是 `base_speed_khz / div_min`；
+- 不支持 SWD；
+- `target_reset` 走内部复位，不是外部 nRESET；
+- 设备枚举/协议实现只覆盖 ESP USB-JTAG 系列。
+
+##### 13.1.3 IDF 镜像格式
+
+`IdfLoaderFactory` 支持：
+
+```text
+idf / esp-idf / espidf
+```
+
+`IdfLoader` 选项：
+
+| 字段 | 作用 |
+| --- | --- |
+| `bootloader` | 自定义 bootloader ELF |
+| `partition_table` | 分区表 |
+| `target_app_partition` | 目标 app 分区 |
+| `flash_mode` | QIO/QOUT/DIO/DOUT |
+| `flash_frequency` | 12–80 MHz |
+
+加载流程：
+
+1. `session.detect_memory_map()` 让 ESP sequence 探测 Flash 大小；
+2. 从 target 名解析 espflash 的 chip；
+3. 通过 `Flasher` 运行 FLM 的 vendor function `ChipRevision` 读取芯片 revision；
+4. 从 target memory map 的 NVM 区域推断 flash size；
+5. 读取 ELF，用 `espflash` 检查 IDF app descriptor / bootloader；
+6. 用 `espflash::image_format::idf::IdfBootloaderFormat` 生成 bootloader + partition table + app 的 flash segments；
+7. 通过 `flash_loader.add_data(addr, data)` 加入布局。
+
+它把“ESP-IDF 的安装/多镜像语义”适配成 probe-rs 的通用 `FlashLoader`；后续擦除/编程/校验仍由第 6 章的 FlashLoader 完成。
+
+##### 13.1.4 芯片序列与 IDF 半主机扩展
+
+每个 ESP 芯片有自己的 `RiscvDebugSequence` 或 `XtensaDebugSequence`：
+
+- `on_connect`/`on_halt` 通常禁用 watchdog，避免调试时看门狗复位；
+- `reset_system_and_halt` 通常不是普通的 core reset，而是通过 RTC/系统控制寄存器做系统级 reset，再轮询 DM 状态；
+- `detect_memory_map` 调用 FLM vendor function `FlashSize`，把 NVM 区域和别名窗口裁剪到实际 flash 大小；
+- `on_unknown_semihosting_command` 处理 ESP-IDF 扩展：
+
+| 操作 | 架构 | 行为 |
+| --- | --- | --- |
+| `0x103` | RISC-V | set/clear 硬件断点（依据参数中的 breakpoint number/address） |
+| `0x116` | RISC-V/Xtensa | 读取 panic reason 缓冲区，转换成 `WriteConsole` 输出 |
+
+Xtensa 没有 `0x103`，因为 Xtensa 可以直接通过调试接口设置断点；它只处理 `0x116`。这些扩展让 IDF 的 panic/断点机制在 probe-rs 中可用，而不是把所有命令都当作未知半主机调用。
+
+##### 13.1.5 边界
+
+- ESP USB-JTAG 的速度配置尚未实现；
+- `probe-rs-espressif` 的目标覆盖是独立维护的 13 个目标文件，不会自动跟随 `probe-rs/targets`；
+- IDF 镜像格式依赖 `espflash` 的版本与 API；
+- 不同 ESP 芯片的 reset/watchdog/Flash 大小探测逻辑差异很大，集中在各 sequence 中；
+- 这些能力都是通过 `Plugin` 注册的，没有 runtime ABI/稳定接口承诺；版本升级要整体升级。
+
+#### 13.2 probe-rs-linux
+
+`probe-rs-linux` 在 Linux 注册两个 `ProbeFactory`：
+
+- `LinuxGpiodFactory`：GPIO bit-bang SWD；
+- `LinuxSpidevSwdFactory`：spidev 全双工 SPI 模拟 SWD。
+
+非 Linux 平台上 `register_plugin()` 是空操作；工具启动时只在 `cfg(target_os = "linux")` 调用。
+
+##### 13.2.1 GPIO bit-bang SWD
+
+选择器格式：
+
+```text
+0:0:<gpiochip>,swclk=<offset>,swdio=<offset>[,srst=<offset>]
+```
+
+例如：
+
+```text
+0:0:gpiochip1,swclk=26,swdio=25,srst=38
+```
+
+特点：
+
+- 仅 SWD（`select_protocol(Jtag)` 返回不支持）；
+- `list_probes()` 返回空：引脚映射是板级特定信息，自动发现没有意义；
+- `list_probes_filtered(Some(selector))` 会在 selector 合法时合成一个条目，供 CLI 的 `--probe` 解析；
+- 通过 `gpiocdev` 打开 GPIO character device；
+- `speed_khz` 只是一个报告值，`set_speed` 实际是 no-op，速度取决于 kernel/bit-bang 时序；
+- 可选 `srst` 引脚支持 nRESET；`swj_pins` 只支持控制 nRESET；
+- 没有 JTAG，也没有 USB 枚举；权限依赖 `/dev/gpiochipN` 的访问权限。
+
+它适合“没有硬件调试器，但 Linux 主机有 GPIO” 的实验/验证场景；性能/信号完整性不如专用探针。
+
+##### 13.2.2 spidev SWD
+
+选择器：
+
+```text
+0:0:/dev/spidevX.Y
+```
+
+硬件前提：
+
+- 主机 SPI 的 PICO（MOSI）和 POCI（MISO）通过电阻连接在一起；
+- 目标 SWDIO 接到这个公共点，SWDCLK 接 SPI SCK；
+- 典型电阻 1 kΩ，速度越高对电阻/驱动强度越敏感；
+- 使用 SPI mode 3、8-bit 全双工传输。
+
+实现要点：
+
+- 通过 `spidev` 构造全双工包，利用 MOSI 驱动 SWDIO、MISO 回读；
+- 每个 SWD 包 8 字节写 / 7 字节读，队列最大 4096 字节；
+- SWD line reset 是 51 位 1；
+- 默认速度 1000 kHz，可通过 `set_speed` 配置 SPI max_speed_hz；
+- 没有外部 reset 线；`target_reset*` 返回 `NotImplemented`；
+- 只支持 SWD。
+
+**安全设计**：`list_probes()` 只列出 `/dev/spidev_swd*` 的 udev 链接，不会自动尝试所有 `/dev/spidevX.Y`。要允许自动发现，需要自己创建 udev 规则：
+
+```bash
+SUBSYSTEM=="spi", KERNEL=="spidev*", SYMLINK+="spidev_swd%n"
+```
+
+显式 `0:0:/dev/spidev0.0` 选择器仍可直接使用。这个设计避免 probe-rs 在没有告知用户的情况下触碰任意 SPI 总线。
+
+##### 13.2.3 边界
+
+- 两个驱动都只做 SWD，不提供 JTAG；
+- GPIO 驱动没有硬件速度控制，spidev 的速度受 SPI 控制器和环境限制；
+- 二者都没有自动枚举真实板卡，必须显式 selector；
+- 这些探针在 server 端注册，远程客户端不能把 Linux 机器上的 GPIO/SPI 路径视为自己的设备；
+- 不提供厂商调试序列/目标描述，只是探针驱动。
+
+#### 13.3 probe-rs-zephyr
+
+`probe-rs-zephyr` 只有一个 `log` 模块，负责解码 Zephyr 的 dictionary-based logging。
+
+##### 13.3.1 数据来源
+
+- 固件在 ELF 中嵌入日志字典（`CONFIG_LOG_DICTIONARY_DB_EMBED`）；
+- 或构建时生成 `log_dictionary.json`，由 `--zephyr-log-dictionary` 指定；
+- RTT 通道上输出 Zephyr 的日志帧；数据库记录 RTT channel（`rtt_channel()`，默认 0）。
+
+`Database` 从 ELF/JSON 读取字典；`Decoder` 处理字节流：
+
+- 支持 Binary 和 Hex 两种编码；
+- 支持 32/64 位指针格式；
+- 允许任意 chunk 切分；
+- 在 garbage 后能重新同步；
+- 测试用例与 Zephyr 的 `log_parser.py` 输出对齐。
+
+##### 13.3.2 集成
+
+- `parse_metadata` 从 ELF 读取 `ZephyrLogDatabase`；
+- `TargetOutput` 根据数据库记录的 RTT channel 选择 `StreamDecoder::ZephyrDict`；
+- `probe-rs run` 的 `--zephyr-log-dictionary` 可显式指定数据库；
+- 解码器只负责日志文本，不解析任务/线程/内核对象。
+
+##### 13.3.3 边界
+
+- 没有 RTOS 任务视图：不读取 `_kernel`、线程链表、`k_thread`；
+- 没有调度时间线/内核对象视图；
+- 不是 `Plugin`：没有注册 vendors/probe drivers/targets，只是库；
+- 依赖 Zephyr 的字典格式/配置，非字典日志不在范围内；
+- 只有日志解码，不改变 probe-rs 的调试器线程模型。
+
+#### 13.4 probe-rs-meta：ELF 元数据注入
+
+`probe-rs-meta` 是一个 `#![no_std]` 的独立 crate（不在主 workspace members 中），用于在固件 ELF 中写入 probe-rs 可识别的元数据。
+
+##### 13.4.1 链接段
+
+`probe-rs.x` 链接脚本保留三个 INFO section：
+
+```text
+.probe-rs.version    probe-rs-meta crate 版本
+.probe-rs.chip       chip!("..."）写入的目标名
+.probe-rs.timeout    timeout!(...) 写入的 u32
+```
+
+用法：
+
+1. 在 `build.rs` 中加链接参数：
+
+   ```rust
+   println!("cargo:rustc-link-arg-bins=-Tprobe-rs.x");
+   ```
+
+2. 在固件中写：
+
+   ```rust
+   probe_rs_meta::chip!(b"rp2040");
+   probe_rs_meta::timeout!(10);
+   ```
+
+3. 每个宏用 `#[link_section]` + `#[used]` + `#[no_mangle]` 写入固定 section；`version` 由 crate 自动生成。
+
+##### 13.4.2 解析与消费
+
+`probe_rs::meta::ElfMetadata::from_object` 读取：
+
+| 字段 | 来源 |
+| --- | --- |
+| `version` | `.probe-rs.version` 的 UTF-8 字节 |
+| `chip` | `.probe-rs.chip` 的 UTF-8 字节 |
+| `timeout` | `.probe-rs.timeout` 的 u32 LE |
+
+`parse_metadata` 把 `ElfMetadata` 交给 `attach_probe`；`select_chip` 会用 ELF 中的 `chip` 选择目标：
+
+- 如果 CLI 也指定了 chip 且不一致，会报错；
+- 如果只有 ELF 元数据，则无需 `--chip`。
+
+目前可以确认的运行时消费主要是 `chip`；`timeout` 被解析进 `ElfMetadata`，但当前 CLI 代码中未见运行时消费路径。`version` 也只作为元数据保存，没有看到版本兼容性检查。
+
+##### 13.4.3 边界
+
+- 需要链接脚本；没有 `.probe-rs.*` section 就没有元数据；
+- `timeout` 是 u32 秒级值，语义由使用者/未来工具定义；
+- 不是运行期插件；不改变 probe/vendor/image 行为；
+- 不替代 DAP/GDB 的 launch 配置；
+- `probe-rs-meta` 的版本与 probe-rs 主版本并不强制绑定。
+
+#### 13.5 probe-rs-mi：机器接口
+
+`probe-rs-mi` 是独立的 schema crate（版本 `0.2.0`），只有两个模块：
+
+```rust
+pub mod info; // BasicDeviceInfo { chip: String }
+pub mod meta; // Meta { version, commit, arch, os }
+```
+
+对应 CLI：
+
+```bash
+probe-rs mi meta    # {"version":...,"commit":...,"arch":...,"os":...}
+probe-rs mi info    # {"chip":"..."}，自动识别芯片
+```
+
+`mi info` 会先清除用户给的 `--chip`，然后自动探测目标；它的输出是供机器消费的 JSON，不是 GDB/MI 协议。`mi info` 支持远程，`mi meta` 是本地命令。
+
+用途：
+
+- CI/脚本判断版本、构建元数据、芯片名；
+- IDE/上层工具做能力探测；
+- 作为稳定接口的 schema，避免解析人类可读的 CLI 文本。
+
+边界：
+
+- 接口面非常小：没有 session/core/trace/flash 的机器接口；
+- 不是 GDB/MI；不能用作 GDB 前端；
+- 版本独立于 `probe-rs` 主版本；
+- 只提供 schema，不提供 transport/RPC。
+
+#### 13.6 插件设计模式与接入新厂商
+
+##### 13.6.1 四类扩展点
+
+`Plugin` 的扩展点：
+
+| 扩展点 | trait/type | 注册效果 |
+| --- | --- | --- |
+| vendors | `vendor::Vendor` | 调试序列选择、ARM/RISC-V/Xtensa 检测、探针侧识别 |
+| image formats | `flashing::ImageFormat` | 目标镜像格式与 loader |
+| targets | `ChipFamily` | 加入内置目标库 |
+| probe drivers | `ProbeFactory` | 打开探针、枚举探针列表 |
+
+注册顺序：
+
+- vendors 用 `insert(0, vendor)`，插件厂商优先于内置厂商（允许覆盖）；
+- targets 调用 `add_builtin_target`；
+- image formats 和 probe drivers 追加到全局表；
+- 注册是全局单例，必须在 attach/使用之前完成。
+
+##### 13.6.2 现有实现的模式
+
+| crate | 模式 | 特点 |
+| --- | --- | --- |
+| `probe-rs-espressif` | 全栈插件 | vendor + targets + image format + probe driver |
+| `probe-rs-linux` | 探针插件 | 只注册 probe drivers |
+| `probe-rs-zephyr` | 工具层库 | 不注册 Plugin，只提供日志解码 |
+| `probe-rs-meta` | 固件侧 crate | 写 ELF 元数据，不参与运行时注册 |
+| `probe-rs-mi` | schema crate | 机器接口定义，不参与运行时注册 |
+
+##### 13.6.3 接入新厂商的路径
+
+1. **目标描述**：用 YAML/target-gen 生成 `ChipFamily`，包含芯片、core、memory map、FLM、检测方法；校验/格式化；
+2. **Vendor 实现**：实现 `Vendor` 的 `try_create_debug_sequence`、`try_detect_arm_chip`/`try_detect_riscv_chip`/`try_detect_xtensa_chip`、`try_detect_chip_from_probe` 等；
+3. **调试序列**：实现 Arm/RISC-V/Xtensa 的 DebugSequence，处理 reset、halt、watchdog、trace funnel、semihosting 扩展、memory map 探测；
+4. **探针驱动**（如需要）：实现 `ProbeFactory`、`DebugProbe`，提供 SWD/JTAG/bitbang 能力、reset、serial；
+5. **镜像格式**（如需要）：实现 `ImageFormat`/`ImageLoader`；
+6. **注册**：在应用启动时 `plugin::register_plugin(...)`；库用户自行调用，CLI 在 `main` 里注册官方插件；
+7. **测试**：FakeProbe/dry-run、target-gen、单元测试、smoke-tester/HIL、CI 格式检查。
+
+##### 13.6.4 风险与注意点
+
+- 全局注册和插件顺序是隐式行为；覆盖内置 vendor 可能影响其他目标；
+- 没有稳定的二进制插件 ABI；插件与 probe-rs 主版本一起编译；
+- 目标 YAML 和 FLM 二进制是最容易出错的输入，需要 dry-run 与硬件验证；
+- 检测规则可能冲突，必须测试多厂商/多探针场景；
+- 自定义探针/串口配置需要在 server 端生效，远程客户端无法改；
+- `probe-rs-meta`、`probe-rs-mi`、`probe-rs-zephyr` 不遵循 `Plugin` 模式，接入时不要误以为注册即可生效。
+
+#### 13.7 本章小结
+
+- `probe-rs-espressif` 展示了完整插件形态：目标+厂商+镜像格式+探针驱动，补齐了 ESP 的 USB-JTAG、IDF 镜像和芯片特定 reset/watchdog/semihosting；
+- `probe-rs-linux` 只提供两种 Linux 探针驱动：GPIO bit-bang 和 spidev SWD，均无 JTAG、需显式 selector、仅 Linux；
+- `probe-rs-zephyr` 是日志解码库，不是 RTOS 插件；只解决 Zephyr 字典日志，不提供任务/内核对象视图；
+- `probe-rs-meta` 用链接段写 ELF 元数据，`probe-rs-mi` 定义极简 JSON 机器接口；两者是工具链/固件侧组件；
+- 插件扩展点只有 vendors/image formats/targets/probe drivers；新厂商接入要同时考虑目标描述、调试序列、探针驱动和测试；
+- 插件/全局注册没有稳定 ABI，版本升级和测试覆盖是主要工程风险。
+
+下一章进入测试、CI 与发布，看看这套代码靠什么保持质量，以及发布链路如何把 crate、CLI 和 HIL 结果串起来。
 
 ### 第 14 章 测试、CI 与发布
 
