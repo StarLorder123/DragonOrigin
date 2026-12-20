@@ -1459,7 +1459,7 @@ ExecutionContext:
 
 ## 调试信息消费：与 LLVM Source Level Debugging 的衔接
 
-LLDB 作为 LLVM 生态的原生调试器，其符号解析、变量求值与栈帧还原直接消费 LLVM 编译器（详见《[LLVM Compiler Analysis](../llvm/llvm-compiler-analysis.md)》的源码级调试机制）在 IR → CodeGen 阶段产出的调试产物：
+LLDB 作为 LLVM 生态的原生调试器，其符号解析、变量求值与栈帧还原直接消费 LLVM 编译器（详见《[LLVM Compiler Analysis](../llvm/llvm-compiler-analysis.md)》的源码级调试机制与《[DWARF 5 调试信息与实践](dwarf-debug-info-and-practice.md)》的 6 组端到端实验）在 IR → CodeGen 阶段产出的调试产物：
 
 | LLVM 编译器产物（生产端） | 二进制/对象文件载体 | LLDB 消费端组件与处理机制 |
 | --- | --- | --- |
