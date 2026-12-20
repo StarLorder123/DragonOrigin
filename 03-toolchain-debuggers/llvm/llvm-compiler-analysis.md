@@ -2668,6 +2668,63 @@ LLVM 支持内联函数的调试信息，使用 `DW_AT_inline` 属性：
 // DW_OP_LLVM_fragment offset size
 ```
 
+### Debug Records（RemoveDIs）与传统 Intrinsics 对照
+
+依据 LLVM 官方 *Source Level Debugging with LLVM* 规范，现代 LLVM 正在将变量调试表示从“伪指令（`llvm.dbg.*` intrinsic calls）”全面迁移至**非指令形态的 Debug Records（RemoveDIs）**，从而彻底避免调试元数据干扰优化 Pass 对指令计数、基本块遍历与迭代器失效的判断：
+
+```llvm
+; 现代 Debug Record 语法（非指令，打印时比普通指令多一级缩进）
+    #dbg_declare(ptr %x.addr, !12, !DIExpression(), !15)
+    #dbg_value(i32 %val, !12, !DIExpression(), !16)
+    #dbg_assign(i32 %val, !12, !DIExpression(), !17, ptr %x.addr, !DIExpression(), !18)
+
+; 等价的传统 Intrinsic 语法
+call void @llvm.dbg.declare(metadata ptr %x.addr, metadata !12, metadata !DIExpression()), !dbg !15
+call void @llvm.dbg.value(metadata i32 %val, metadata !12, metadata !DIExpression()), !dbg !16
+```
+
+| 记录类型 | 语义与适用场景 | 与其他记录的交互规则 |
+| --- | --- | --- |
+| `#dbg_declare` | 描述局部变量（通常是入口块静态 `alloca`）的**固定内存地址** | 贯穿整个函数生命周期有效，CodeGen 中记录在 `MachineFunction` 侧表而不随指令流变换 |
+| `#dbg_value` | 描述优化后被提升为 SSA 值（寄存器/常量）的变量在指令流某点起的新值 | **终止此前所有记录对该变量重叠位的生效状态**（当前实现通常整体终止前一条记录） |
+| `#dbg_assign` | **Debug Info Assignment Tracking** 核心记录，同时绑定 SSA 值与内存地址（通过 `DIAssignID` 关联 store） | 解决“变量同时存在于栈内存与寄存器”时的优化后位置跟踪精度问题，允许在部分场景延续内存位置 |
+
+### 变量片段（Variable Fragments）与 `DIExpression` 栈式求值
+
+- **变量片段（Variable Fragment）**：指源变量中一段连续的比特区间（例如结构体经 SROA 标量替换拆成多个独立 SSA 值时）。通过在 `DIExpression` 末尾附加 `DW_OP_LLVM_fragment(offset_bits, size_bits)` 标记，该操作码仅编码片段归属，**不改变表达式本身的计算语义**。
+- **`DIExpression` 栈式求值模型**：按**从左到右**解释——先将记录的值/地址操作数压栈，再依次执行操作码直至产出最终 DWARF 位置描述：
+  - **Register / Memory Location（具体位置）**：描述变量实际存放的寄存器或内存地址，调试器不仅可读，还可以修改变量值（`#dbg_declare` 首参数必为地址，属于间接寻址）。
+  - **Implicit Location（隐式位置）**：以 `DW_OP_stack_value` 结尾，仅表示经运算还原出的变量值（例如被常量折叠或强度削减后，变量本身已不占据寄存器或内存），调试器只读不可写。
+
+### CodeGen 阶段的变量位置变换流水线
+
+在优化代码中，IR 中的每一条 `#dbg_value` 相当于嵌入了一段微型的命令式赋值程序；CodeGen 负责将其转化为“指令地址区间 → 物理寄存器/栈槽”的映射，关键经历四个阶段：
+
+```text
+LLVM IR (#dbg_value / #dbg_declare)
+   │
+   ▼  1. Instruction Selection (SelectionDAG / GlobalISel)
+   │     • 常量/静态栈槽直接保留；依赖计算的 SSA 值绑定到 SDNode
+   │     • 若 SDNode 被融合（如乘加融合）或消除，变量位置变为不可用（undef）
+   ▼  2. MIR (DBG_VALUE / DBG_VALUE_LIST / DBG_INSTR_REF)
+   │     • DBG_VALUE_LIST 支持多操作数复合表达；DBG_INSTR_REF 通过指令定义点追踪值，抗调度乱序
+   ▼  3. Instruction Scheduling & Register Allocation
+   │     • 指令重排可能打乱源级赋值顺序；寄存器分配后虚拟寄存器映射为物理寄存器或栈溢出槽（Spill）
+   ▼  4. LiveDebugValues Pass（发射前关键收口）
+         • 跨拷贝与寄存器溢出传播位置；基于数据流分析为每个基本块计算并记录所有存活变量位置
+         • 语义切换：经 LiveDebugValues 后，DBG_VALUE 从“源级赋值点”变为“当前基本块内的位置断言”
+   │
+   ▼  DWARF (.debug_loclists) / CodeView 发射
+```
+
+### 名称加速表（Name Accelerator Tables）与 CodeView 格式
+
+1. **名称加速表为何取代 `.debug_pubnames` / `.debug_pubtypes`**：
+   - 传统 `.debug_pubnames`/`.debug_pubtypes` 仅收录 `public` 符号（缺失 `static` 函数与私有类成员），且 DWARF 规范要求成员函数填入全限定签名（如 `a::b::c(int, const Foo&) const`），而调试器用户输入往往是简名 `c` 或 `b::c`，导致无法直接命中。
+   - LLVM 支持发射 **DWARF 5 `.debug_names`** 及 **Apple Accelerator Tables（`.apple_names` / `.apple_types` / `.apple_namespaces` / `.apple_objc`）**，以哈希表索引非限定基名（demangled base name）并包含私有/静态实体，使 LLDB 无需全量解析所有 CU DIE 即可毫秒级定位符号。
+2. **CodeView 调试格式支持（Windows / PDB）**：
+   - LLVM 后端完整支持 Microsoft **CodeView** 格式（经 `lld-link` 链接生成 `.pdb`），复用了与 DWARF 相同的 IR 级 `DI*` 元数据与 `Debug Records`，仅在 CodeGen 发射层（`CodeViewDebug`）将类型图、符号记录与行号表转换为 CodeView 记录流，从而实现对 WinDbg、Visual Studio 与 Windows 版 LLDB 的原生支持。
+
 ## 代码组织与模块关系
 
 ### LLVM 编译器模块关系

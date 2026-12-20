@@ -4915,35 +4915,946 @@ probe-rs mi info    # {"chip":"..."}，自动识别芯片
 
 ### 第 14 章 测试、CI 与发布
 
-- 14.1 单元测试、集成测试与 fake probe
-- 14.2 smoke-tester：DUT 配置、HIL、基准
-- 14.3 CI 矩阵：三平台 check、nextest、fmt、clippy、target 格式、cargo-deny、typos、MSRV
-- 14.4 changelog 片段、xtask、cargo-dist 发布
-- 14.5 质量评估
-- 14.6 本章小结
+#### 14.1 单元测试、集成测试与 fake probe
+
+##### 14.1.1 单元与协议测试
+
+仓库内大量单元测试直接测试协议/寄存器行为：
+
+- ARM DP/AP、Cortex-M/A/R 寄存器与状态机；
+- RISC-V DTM/CSR/调试模块；
+- Xtensa XDM/寄存器/指令解码；
+- ITM/SWO/RTT/semihosting 编解码；
+- Flash layout/builder/compare/编码；
+- target 解析/校验、Registry、target-gen 生成；
+- RPC schema、上传缓存、ProbeBroker、serve 认证；
+- DAP/GDB/调试信息/变量渲染；
+- CLI 参数解析、配置 preset、multicall。
+
+其中 ARM 测试使用内部 `MockProbe`/`MockMemoryAp` 等 mock：
+
+- 通过预置的寄存器读写期望序列验证调试序列/DAP 操作；
+- 能精确检查“发了哪些 AP/DP 事务”“顺序是否正确”；
+- 适合验证协议细节和厂商 sequence 的寄存器编程，但不验证真实硬件时序/信号。
+
+##### 14.1.2 FakeProbe
+
+公开的 `FakeProbe` 位于 `probe-rs::integration`，需要 `test` feature：
+
+```rust
+use probe_rs::probe::Probe;
+use probe_rs::integration::FakeProbe;
+
+let probe = Probe::from_specific_probe(Box::new(FakeProbe::with_mocked_core()));
+let mut session = probe.attach("stm32wb55ccux", Permissions::default())?;
+```
+
+它能模拟：
+
+- ARM SWD/JTAG 探针工厂；
+- 一个 mock Cortex-M core（DHCSR、halt/run、寄存器、内存 AP）；
+- 从 ELF 加载的 loadable segments（用于读回/执行模拟）；
+- target description 对应的内存/Flash 访问。
+
+适用场景：
+
+- `probe-rs/tests/flash_dry_run.rs`：验证目标描述中的 Flash 算法范围与 NVM 区域关系；
+- RPC/server 测试：用 `FakeProbe` 替代真实探针，测试 session/core/flash/RTT 路径；
+- CI 中无硬件时检查 API/布局逻辑。
+
+边界：
+
+- 它不是完整的多架构模拟器，主要面向 ARM/Cortex-M mock 路径；
+- 不模拟真实 Flash 编程时序、电压、复位、SWO/ITM 物理层；
+- 不能代替 smoke-tester 的 HIL 结果。
+
+##### 14.1.3 集成测试与调试信息测试
+
+- `probe-rs/tests/flash_dry_run.rs`：用 `FakeProbe` 测试多个目标的 dry-run，覆盖算法范围大于/小于 NVM 区域、bootloader/option/OTP 区域等回归；
+- `probe-rs-debug/tests/source_location.rs`：用预编译 ELF 验证 DWARF 行号/列号/地址映射；
+- `debug-unwind-tests` 固件/CoreDump 测试异常栈展开、frame pointer、DWARF unwind；
+- `probe-rs-tools` 的 `rpc/client_tests.rs`：进程内 RPC、schema 兼容、上传缓存；
+- `smoke-tester` 是独立 crate，不在默认 nextest 单元测试中。
+
+#### 14.2 smoke-tester：DUT、HIL 与基准
+
+##### 14.2.1 DUT 配置
+
+`smoke-tester` 接受：
+
+- 单个 DUT TOML 文件；或
+- 一个目录，目录下所有 `.toml` 被解析为 DUT 定义。
+
+典型 DUT：
+
+```toml
+chip = "nrf51822_xxAB"
+probe_selector = "0d28:0204:9900360150494e4500492002000000600000000097969901"
+probe_speed = 4000
+protocol = "swd"
+flash_test_binary = "/absolute/path/to/app.elf"
+reset_connected = true
+cycle_power = true
+```
+
+字段：
+
+| 字段 | 作用 |
+| --- | --- |
+| `chip` | target 名 |
+| `probe_selector` | 探针 selector；未指定时要求只有一个探针 |
+| `probe_speed` | 可选，探针速度 |
+| `protocol` | 可选，SWD/JTAG |
+| `flash_test_binary` | 可选，用于烧录测试的 ELF |
+| `reset_connected` | 是否接 nRESET，决定是否测试 `attach_under_reset` |
+| `cycle_power` | 测试前循环 USB 端口电源（Linux sysfs） |
+
+测试前会检查探针能看到且 `Accessibility::Accessible`；每个测试重新打开探针，避免状态污染。
+
+##### 14.2.2 测试套件
+
+`smoke-tester` 用 `libtest_mimic` + `linkme` 的 `distributed_slice` 注册测试：
+
+Session 级：
+
+- 探针列表可见/可访问；
+- 烧录（配置了 `flash_test_binary` 时）；
+- `benchmark_memory`（内存延迟/吞吐）。
+
+Core 级：
+
+- 寄存器读（所有 core registers）；
+- 寄存器写 + 读回（跳过硬连线/会改变执行状态的寄存器）；
+- 内存访问：RAM 起止、8/32 位、非对齐、块读写校验；
+- 硬件断点：所有 comparator、覆盖、清除、超限报错；
+- stepping：ARM/RAM 可执行区，写入测试代码，验证 PC/寄存器/断点行为；
+- reset after step 等。
+
+测试约束：
+
+- `Permissions::default().allow_erase_all()`，测试不关心原有 Flash；
+- 测试线程数固定为 1，避免探针/板卡争用；
+- 当前只取每个 DUT 的第一个 core（代码 TODO：多核支持不完善）；
+- stepping 只实现 ARM，其他架构 skip；
+- memory access 对某些已知问题（如 STM32H7 cache 问题）会 skip；
+- 硬件测试通过 nextest 的 `ci-hardware` profile 运行，默认的单元测试 profile 排除 `smoke_tester`。
+
+##### 14.2.3 基准
+
+`smoke-tester` 的内存基准：
+
+- `read_word_32` 延迟（微秒）；
+- `read_core_reg` 延迟（Xtensa 因寄存器 cache 跳过）；
+- 64B / 16KB 块读写吞吐（B/s）；
+- 设置 `SMOKE_TESTER_BENCH_OUT` 后重复采样：至少 5 次、至少 200ms、最多 1000 次，记录 median/p10/p90；
+- 校验写读数据，失败即测试失败。
+
+Flash 基准：
+
+- 通过 `FlashProgress` 事件记录 Compare/Fill/Erase/Program/Verify/RAM 各阶段耗时；
+- 输出 B/s 到 JSONL；
+- 用于发现探针/算法/布局变化。
+
+`bench_report.py` 汇总 JSONL，和 `bench-data` 分支中最近 30 个 first-parent 基线比较；只有超过历史噪声的变化才显示为显著。CI 在合并队列结果上发布基准数据，PR 通过 `workflow_run` 评论。
+
+#### 14.3 CI 矩阵
+
+##### 14.3.1 主 CI
+
+`.github/workflows/ci.yml` 的 job：
+
+| job | 平台 | 内容 |
+| --- | --- | --- |
+| check | ubuntu/windows/macos | `probe-rs --no-default-features`、全 workspace check、`--all-features` check |
+| test | ubuntu/windows | nextest `--all-features --profile ci-unit`，安装 `thumbv7m-none-eabi` |
+| fmt | ubuntu | `cargo fmt --all -- --check` |
+| clippy | ubuntu | `cargo clippy --all-features --all-targets -- -D warnings` |
+| target-descriptions | ubuntu | `target-gen reformat --check` 两个 target 目录 |
+| cargo-deny | ubuntu | 许可证/安全/禁用依赖检查 |
+| typos | ubuntu | 拼写 |
+| machete | ubuntu | 未使用依赖 |
+| doc | ubuntu | `cargo doc -p probe-rs --no-deps --all-features`，warnings deny |
+| min-version | ubuntu | `cargo hack check --rust-version --workspace --all-targets --ignore-private` |
+
+补充：
+
+- `rust-toolchain.toml` 当前是 1.99.1，`Cargo.toml` 的 MSRV 是 1.95；
+- test 只在两个 OS 上跑（Linux/Windows），以覆盖路径处理；
+- HIL 不在主 CI 中；
+- changelog 检查是单独的 `changelog.yml`，在 PR 上运行 `cargo xtask check-changelog --pr ...`；
+- 并发组会取消同一 PR/分支的旧 CI。
+
+##### 14.3.2 HIL/benchmark workflow
+
+`.github/workflows/smoketest.yml`：
+
+- PR 只有带 `ci:hil-test` 标签才运行；merge_group 和 workflow_dispatch 也运行；
+- 构建 `smoke_tester` 的 `aarch64-unknown-linux-musl` nextest archive；
+- 用 `cross` 构建 `aarch64-unknown-linux-gnu` 的 `probe-rs` 二进制；
+- 在自托管 ARM64 runner（`smoke-tester-2`、`probe-rs-tester-0`）上跑 `ci-hardware`；
+- HIL job 设置 `cancel-in-progress: false`，避免取消时把板子留在坏状态；
+- 收集 `bench.jsonl`，按 `bench-data` 分支基线生成报告；
+- 另有一个 `embedded-test` job，用编译出的 probe-rs 跑嵌入测试。
+
+`bench-comment.yml` 使用 `workflow_run` 在默认分支上下文读取 PR 的基准 artifact、写 PR 评论，避免直接给 PR 代码写权限；它还会检查 PR head 是否变化，防止覆盖新提交的评论。
+
+##### 14.3.3 其他工作流
+
+- `changelog.yml`：PR 片段校验；
+- `update-dap-protocol.yml`：DAP schema 更新；
+- `release_crates.yml`：合并 release PR 后发布 crates；
+- `start-release.yml`：创建 release PR；
+- `v-release.yml`：cargo-dist 构建/发布；
+- `release_dry_run.yml`：发布 dry-run；
+- `bench-comment.yml`：基准评论。
+
+#### 14.4 changelog、xtask 与 cargo-dist
+
+##### 14.4.1 changelog fragments
+
+规范（CONTRIBUTING）：
+
+- 在 `changelog/` 下添加片段；
+- 文件名以类别开头：`added-`、`changed-`、`fixed-`、`removed-`；
+- 内容是一行/一段，描述“改了什么”，不写“为什么”；
+- 不把不可见改动/未发布缺陷修复写进 changelog；
+- 不要在普通 PR 直接编辑 `CHANGELOG.md`。
+
+CI：
+
+- 非 release PR 必须有新增片段，或被标记 `changelog:skip`；
+- 普通 PR 修改 `CHANGELOG.md` 会被拒绝；
+- release PR（`release` 标签）例外；
+- `cargo xtask check-changelog --pr <number>` 还会根据提交/PR 信息标注作者与 PR 号。
+
+##### 14.4.2 xtask 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `cargo xtask fetch-prs` | 列出需要 changelog 的已关闭 PR |
+| `cargo xtask release <version>` | 触发“Open a release PR”工作流 |
+| `cargo xtask assemble-changelog <version>` | 把片段组装进 CHANGELOG，清理片段 |
+| `cargo xtask check-changelog --pr <n>` | 校验 PR 片段，可评论失败 |
+| `cargo xtask update-dap-schema` | 从 `debugProtocol.json` 重新生成 DAP Rust 类型 |
+
+`update-dap-schema` 也说明 DAP 协议类型是生成代码，schema 更新是显式任务（`update-dap-protocol.yml`）。
+
+##### 14.4.3 发布链路
+
+1. 维护者执行 `cargo xtask release <version>`（或 workflow_dispatch `Open a release PR`）；
+2. `start-release.yml`：
+   - `cargo xtask assemble-changelog --commit <version>`；
+   - `cargo release version`（排除 `probe-rs-mi`/`probe-rs-rpc`/`probe-rs-rpc-client`，这些有独立版本）；
+   - `cargo release replace/hook/commit`（签名提交）；
+   - `cargo semver-checks check-release`；
+   - 创建带 `release`/`changelog:skip` 标签的 PR；
+   - patch 版本面向 `release/x.y`，minor/major 面向 `master`。
+3. 合并 release PR（带 `release` 标签）→ `release_crates.yml`：
+   - `cargo release publish` 发布 crates.io；
+   - `cargo release tag` 签名 tag；
+   - push tag；
+   - 触发 `v-release.yml`；
+4. `v-release.yml`（cargo-dist）：
+   - 目标：`aarch64-apple-darwin`、`aarch64-unknown-linux-gnu`、`aarch64-pc-windows-msvc`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`；
+   - 安装器：shell、PowerShell、Homebrew（tap `probe-rs/homebrew-probe-rs`）；
+   - GitHub Attestations；
+   - 由 release tag 生成 GitHub Release；
+   - 不使用 updater。
+
+`cargo-release` 的 workspace 配置：
+
+- `shared-version = true`；
+- `tag-name = "v{{version}}"`；
+- Cargo.toml 里的 `[workspace.metadata.release]`；
+- `probe-rs` 包有 pre-release 替换规则，更新 `CHANGELOG.md` 的 Unreleased 标题和链接。
+
+##### 14.4.4 发布细节观察
+
+静态看，`start-release.yml` 的 semver 检查命令写的是：
+
+```text
+cargo semver-checks check-release -p probe-rs -p probe-rs-targets
+```
+
+而 workspace 中的 Cargo 包名是 `probe-rs-target`（不是 `probe-rs-targets`）。这可能是命名不一致/笔误，需要在发布前确认；否则该检查可能失败，或漏掉目标 crate 的 semver 检查。
+
+另外，`probe-rs-meta` 不在 workspace members 中，也不在 release PR 的“released packages”列表里；它作为固件侧依赖有独立的版本/发布节奏。
+
+#### 14.5 质量评估
+
+##### 14.5.1 优势
+
+- **协议/状态机测试细**：ARM/RISC-V/Xtensa/RTT/semihosting 都有针对寄存器序列、解析、边界情况的单元测试；
+- **无硬件可回归**：FakeProbe、dry-run、mock 让 target YAML/Flash layout/RPC 等路径在 CI 中可测；
+- **静态门禁完整**：fmt/clippy/doc/deny/typos/machete/target 格式/MSRV；
+- **真实硬件测试有专门流程**：smoke-tester 覆盖寄存器/内存/断点/烧录/stepping/基准，配合 HIL runner 与基准分支；
+- **发布工程成熟**：release PR、changelog 片段、签名 tag、crates.io、多平台二进制/安装器、attestation。
+
+##### 14.5.2 局限
+
+- 没有覆盖率门禁（仓库内未见 coverage 阈值/llvm-cov 配置）；
+- HIL 不是每个 PR 都跑：需要 `ci:hil-test` 标签，且依赖自托管 ARM64 设备；
+- smoke-tester 只测第一个 core，多核目标覆盖有限；stepping 只覆盖 ARM；
+- 真实板卡/探针组合不可能覆盖全部 target/probe，部分行为仍依赖用户报告；
+- 目标 YAML 的“格式正确”是强检查，但“算法/内存图正确”仍需要 dry-run 和硬件测试；
+- 远程/RPC 的安全测试（认证绕过、TLS、资源耗尽）在当前测试中不如功能测试充分；
+- 无显式的长期兼容/性能回归门禁（benchmark 是报告/评论，不是严格阻塞）;
+- 上述 release semver 检查包名不一致需要维护者确认。
+
+##### 14.5.3 风险与建议
+
+- 对 target 变更：先 dry-run，再 HIL；没有板卡时至少 `target-gen reformat --check` + 目标校验测试；
+- 对 DAP/RPC 变更：保持 schema 兼容，或同步升级客户端/服务端；运行协议级测试；
+- 对硬件/协议变更：加 mock 回归，再用 HIL 验证时序；
+- 对发布：核对 semver 检查包名、changelog 片段、独立版本 crate（mi/rpc）、release note；
+- 对安全：远程部署优先 SSH/loopback/反向代理，避免依赖 `wss` 的证书校验。
+
+#### 14.6 本章小结
+
+- 测试策略是“单元/协议 mock + FakeProbe/dry-run + HIL smoke-tester”三层，静态 CI 与硬件 HIL 分开运行。
+- FakeProbe 能覆盖 target/Flash/RPC 的大部分无硬件路径，但无法替代物理探针、时序和电气层面的测试。
+- smoke-tester 覆盖寄存器/内存/断点/烧录/stepping/基准，当前限于单核与 ARM stepping；HIL 通过标签和自托管 runner 受控执行。
+- CI 覆盖多平台 check、nextest、fmt/clippy/doc/deny/typos/machete、target 格式和 MSRV；基准报告有基线噪声比较，但不是硬阻塞门禁。
+- 发布使用 changelog 片段、xtask、cargo-release、cargo-dist、Homebrew 和 GitHub attestations；发布链路的静态命名/版本细节仍需维护者核对。
+- 质量整体较高，但覆盖率、HIL 范围、远程安全和发布细节是继续改进的方向。
+
+下一章对比 probe-rs 与 OpenOCD：定位、许可、目标/探针覆盖、调试前端、RTT/半主机、RTOS/SVF/MIPS/ARC 以及性能与成熟度。
 
 ## 第五部分 评估
 
 ### 第 15 章 与 OpenOCD 的对比
 
-- 15.1 定位与形态：库与守护进程
-- 15.2 许可：MIT/Apache 与 GPL-2.0
-- 15.3 目标与探针覆盖
-- 15.4 调试前端：DAP 与 GDB
-- 15.5 RTT、半主机、defmt 的集成度
-- 15.6 RTOS 感知、SVF/边界扫描、MIPS/ARC 等 OpenOCD 优势
-- 15.7 性能与成熟度
-- 15.8 选型建议
-- 15.9 本章小结
+#### 15.1 定位与形态
+
+##### 15.1.1 probe-rs
+
+probe-rs 首先是一个 Rust 库：
+
+- `Probe`/`Session`/`Core`/`MemoryInterface`/`Target`；
+- 内置探针驱动、ARM/RISC-V/Xtensa 架构、CMSIS-Pack FLM 烧录；
+- 在其上提供 `probe-rs` CLI、`cargo-flash`、`cargo-embed`、DAP server、GDB server、RPC server；
+- 工具本身也通过 RPC 调用核心库，CLI 和远程客户端共享同一套 endpoint。
+
+它的产品线更像“SDK + 一套现代 CLI/IDE 集成”，而不是单一守护进程。
+
+##### 15.1.2 OpenOCD
+
+OpenOCD 的核心形态是：
+
+- C 实现的守护进程；
+- 通过 Tcl 配置脚本描述 adapter/target/flash/RTOS；
+- 对外提供 GDB remote server（以及 Tcl/RPC/其他前端接口）；
+- 大量芯片配置、flash 驱动、RTOS 脚本和 probe 适配器。
+
+它更偏向“调试守护进程 + 配置生态”，灵活性来自 Tcl 和大量 target 配置；库化/嵌入通常不是它的主要使用方式。
+
+##### 15.1.3 形态差异的影响
+
+| 方面 | probe-rs | OpenOCD |
+| --- | --- | --- |
+| 主要消费者 | Rust 应用、Cargo 工具、VSCode、CLI | GDB、Tcl 脚本、IDE 插件 |
+| 扩展方式 | Rust trait + 目标 YAML + 插件注册 | Tcl 配置/脚本、C 插件/目标驱动 |
+| 远程/共享 | 内建 RPC server、DAP/GDB/CLI 客户端 | GDB TCP、Tcl/自定义前端 |
+| 嵌入式集成 | 可直接依赖 `probe-rs` crate | 通常以进程/守护进程方式集成 |
+| UI/IDE 体验 | 自带 DAP、SVD、RTT/defmt | 依赖 GDB 前端和额外插件 |
+
+#### 15.2 许可：MIT/Apache 与 GPL-2.0
+
+probe-rs 的 workspace license：
+
+```toml
+license = "MIT OR Apache-2.0"
+```
+
+OpenOCD 以 GPL-2.0-or-later 发布。
+
+##### 15.2.1 影响
+
+- **probe-rs**：宽松许可，允许在闭源产品中链接/嵌入；只需保留版权/许可声明。对于要交付给客户的桌面工具、IDE 插件、内部平台，这通常是最直接的优势。
+- **OpenOCD**：GPL 的 copyleft 义务会传递到分发的衍生作品；如果把它作为可执行进程调用，和把 GPL 代码链接进自己的产品，法律边界不同，但都需要结合具体分发方式评估。
+- **目标 YAML/脚本**：probe-rs 的 YAML 和 OpenOCD 的脚本可能来自不同来源，复制时还要注意原始版权/许可；这里讨论的是项目主体许可，不构成法律意见。
+
+##### 15.2.2 选型含义
+
+- 要把调试能力**嵌入产品**或发行**闭源二进制**：probe-rs 的许可通常更合适；
+- 内部工具、不对外分发，或本来就是 GPL 项目：OpenOCD 的许可约束通常不是问题；
+- 需要复用 OpenOCD 的 Tcl target 配置/社区生态：要接受 GPL 与配置模型的额外复杂度。
+
+#### 15.3 目标与探针覆盖
+
+##### 15.3.1 probe-rs
+
+probe-rs 的覆盖是“目标描述 + 探针驱动”两个维度：
+
+- 目标：当前 265 个目标家族文件 + 13 个 ESP 目标（第 5 章），涵盖 ARM Cortex-M/A/R、RISC-V（32/64）、Xtensa；
+- 探针：BlackMagic、XDS110、CMSIS-DAP、FTDI、ST-Link、J-Link、WCH-Link、Sifli UART、Glasgow、CH347、XVC、TI ICDI 等内置驱动；
+- 插件探针：ESP USB-JTAG、Linux GPIO/SPI；
+- 协议：SWD、JTAG、cJTAG（部分探针/目标）、UART 直连（部分厂商探针）、USB-JTAG。
+
+优势：
+
+- 目标数据由 CMSIS-Pack/FLM 生成，结构统一，能被 target-gen/reformat/CI 校验；
+- Rust/Cargo 项目集成顺滑；
+- 每个 target 有 memory map、FLM、debug sequence，便于库化；
+- probe-rs-espressif 等插件补齐特定生态。
+
+局限：
+
+- 只覆盖 ARM/RISC-V/Xtensa，没有 MIPS/ARC 等架构；
+- 探针驱动数量和特殊探针能力不如 OpenOCD 生态全面；
+- 一些 IC 的 vendor-specific 行为需要写 Rust sequence/插件；
+- 目标数量/覆盖仍依赖社区维护；冷门芯片可能需要自己补 YAML/sequence。
+
+##### 15.3.2 OpenOCD
+
+OpenOCD 的优势是长期积累的配置生态：
+
+- 大量 ARM、RISC-V、MIPS、ARC 等 target 配置；
+- 大量 USB/并口/网络探针 adapter 驱动；
+- flash 驱动、边界扫描/SVF、RTOS 脚本；
+- Tcl 的灵活性允许用户在不改 C 代码的情况下添加配置。
+
+但要付出的代价是：
+
+- target/script 质量/维护程度差异很大；
+- 配置是 Tcl，调试/自动化/类型安全不如 Rust API；
+- 某些目标/探针需要特定 OpenOCD 版本/厂商分支；
+- 把 OpenOCD 能力嵌入 Rust 应用不如直接依赖 probe-rs 自然。
+
+##### 15.3.3 对比
+
+| 维度 | probe-rs | OpenOCD |
+| --- | --- | --- |
+| 架构覆盖 | ARM、RISC-V、Xtensa | 更广，含 MIPS/ARC 等 |
+| 目标描述 | YAML + CMSIS-Pack/FLM | Tcl target 配置 + flash 驱动 |
+| 探针覆盖 | 十余种内置 + 插件 | 大量 adapter，生态丰富 |
+| 目标一致性 | schema/格式校验强 | Tcl 配置差异大 |
+| 扩展门槛 | Rust trait + YAML | Tcl/脚本通常更低，但可维护性依赖配置质量 |
+| 典型强项 | Rust/Cargo、CMSIS-Pack、DAP/RTT | 传统/异步探针、RTOS、SVF、MIPS/ARC |
+
+#### 15.4 调试前端：DAP 与 GDB
+
+##### 15.4.1 probe-rs
+
+- **DAP**：原生实现，VSCode 扩展直接使用；支持栈帧、变量、SVD、RTT、半主机、读取/写入内存、反汇编、指令断点；当前只支持一个活动 core；
+- **GDB server**：基于 gdbstub，按 core_type 分组，多核同类型 core 作为线程；支持硬件断点、flash `load`、monitor；不支持软件断点/硬件观察点/半主机；
+- **CLI debug**：复用 DAP 适配器；
+- **MI**：`probe-rs-mi` 仅是 JSON 机器接口，不是 GDB/MI。
+
+##### 15.4.2 OpenOCD
+
+- 主要前端是 GDB remote；
+- GDB 负责 DWARF、表达式、源码级 stepping/breakpoints；
+- OpenOCD 提供 target description、内存映射、flash、RTOS、semihosting 等后端能力；
+- DAP 需要额外前端（例如 Cortex-Debug 的 GDB 模式）或另做桥接，不是 OpenOCD 内建；
+- OpenOCD 的 GDB 成熟度、软件断点/观察点、RTOS 线程视图通常更强。
+
+##### 15.4.3 DAP 与 GDB 的体验取舍
+
+| 需求 | probe-rs DAP | probe-rs GDB | OpenOCD + GDB |
+| --- | --- | --- | --- |
+| VSCode 集成 | 原生 | 需 GDB 前端 | 需 GDB 前端 |
+| Rust 类型/变量渲染 | 有 Rust-aware 支持 | 由 GDB 决定 | 由 GDB/扩展决定 |
+| SVD 外设视图 | 原生 | 无 | 无（依赖前端插件） |
+| 任意表达式 | 不支持完整表达式 | GDB 完整 | GDB 完整 |
+| 软件断点 | 无 | 无 | 通常有 |
+| 硬件观察点 | 无（DAP 未提供） | 无 | 通常有 |
+| RTOS 任务 | 无 | 无 | 通常有 |
+| 多核线程 | DAP 当前单核；GDB 按 core 分组 | 取决于 GDB/前端 | SMP/多 target 配置 |
+| 远程/共享 | 原生 RPC | 基于 RPC 的本地 stub | 以 GDB TCP 为主 |
+
+#### 15.5 RTT、半主机、defmt 的集成度
+
+##### 15.5.1 probe-rs
+
+- **RTT**：完整协议实现；多通道 up/down、符号定位、RAM 扫描、memory port、ChannelMode、DAP 窗口、cargo-embed TUI、`probe-rs run` 流式输出、RPC topic；
+- **defmt**：从 ELF 读取 defmt 表并解码；
+- **Zephyr**：字典日志解码；
+- **半主机**：`run` 和 DAP 有专门处理（文件、控制台、时间、退出、embedded-test 协议）；GDB stub 不处理半主机；
+- **embedded-test**：基于半主机协议的内置测试运行器；
+- **SWO/ITM**：ARM 的 DWT/ITM/TPIU/TMC，`probe-rs itm`；没有 ETM 指令 trace。
+
+##### 15.5.2 OpenOCD
+
+- 支持 ARM semihosting（GDB 可通过 OpenOCD 使用）；
+- 支持 SWO/ITM 等 trace 能力（具体取决于探针/adapter/版本）；
+- 某些发行版/厂商分支支持 SEGGER RTT 或相关调试能力；
+- 但没有 probe-rs 这样“RTT 控制块 + defmt + Zephyr 字典 + embedded-test + DAP 窗口”的一体化 Rust 工具链。
+
+##### 15.5.3 结论
+
+- 对 **Rust 固件 + Cargo + defmt + RTT** 的团队，probe-rs 的开箱体验明显更完整；
+- 对 **GDB + 半主机 + OpenOCD 配置生态** 的团队，OpenOCD 更自然；
+- 两者都有 SWO/ITM 能力，但 probe-rs 当前不做 ETM，OpenOCD 的 trace 能力也不是所有 adapter 都支持；
+- `semihosting`：OpenOCD 在 GDB 工作流中有优势；probe-rs 在 `run`/测试协议/DAP 集成上有优势（但 GDB stub 自身不处理半主机）。
+
+#### 15.6 RTOS 感知、SVF/边界扫描、MIPS/ARC 等 OpenOCD 优势
+
+##### 15.6.1 RTOS
+
+OpenOCD 通过 RTOS 配置支持 FreeRTOS、Zephyr 等内核的任务/线程视图，能显示任务列表/当前任务/任务栈。probe-rs：
+
+- 没有 RTOS 任务视图；
+- Zephyr 只有字典日志；
+- DAP/GDB 的“线程”只是 core；
+- `profile` 的采样不按任务归因。
+
+这是 probe-rs 的结构性短板；与 DAP 的变量/UI 体验无关，而是缺整个 OS 解析层。
+
+##### 15.6.2 SVF 与边界扫描
+
+OpenOCD 提供：
+
+- SVF 播放（Serial Vector Format，用于 CPLD/FPGA/板级 JTAG 编程）；
+- JTAG 边界扫描工具/命令；
+- 与 GDB/调试并行的板级测试脚本。
+
+probe-rs 当前没有 SVF/边界扫描支持；它的 JTAG 层主要用于内核调试（DP/JTAG/DTM），不是通用 JTAG 测试工具。
+
+##### 15.6.3 MIPS/ARC 等架构
+
+probe-rs 的 `Architecture` 只有 ARM/RISC-V/Xtensa；OpenOCD 生态覆盖 MIPS、ARC 等架构。对于这些架构的固件，probe-rs 无法直接作为调试器。
+
+##### 15.6.4 其他
+
+- OpenOCD 有大量 target/flash/adapter 配置，特殊板卡支持更快通过脚本接入；
+- OpenOCD 的 `-rtos`/SVF/边界扫描/多架构能力形成“板级 bring-up/测试”工具链；
+- probe-rs 更强调 Rust 类型安全、DAP、RTT/defmt、CMSIS-Pack 和可嵌入库。
+
+#### 15.7 性能与成熟度
+
+##### 15.7.1 probe-rs
+
+- Rust 实现，`SwdBatch`/`JtagBatch`/`Operation` 批处理，减少探针往返；
+- RPC/DAP/GDB 都通过 RPC server，带来一定序列化/进程内/跨进程开销；
+- 0.32.0，仍处于 0.x 快速演进期，target coverage/功能迭代快；
+- 目标数据由 CMSIS-Pack 生成，Flash 算法是 FLM（黑盒）；
+- 测试/CI/HIL 体系较完整（第 14 章），但覆盖范围依赖自托管板卡。
+
+##### 15.7.2 OpenOCD
+
+- C 守护进程，长期历史，GDB 前端成熟；
+- 大量 adapter/target/flash 驱动，支持许多老式/特殊硬件；
+- 性能因探针、总线、adapter 驱动和操作模式差异大；
+- Tcl 灵活性高，但配置复杂度和维护成本也高；
+- RTOS/SVF/边界扫描/MIPS/ARC 等高级能力是长期积累。
+
+##### 15.7.3 性能结论
+
+不能给“probe-rs 一定更快/更慢”的结论：
+
+- probe-rs 的批处理/Rust 零成本抽象可能有利；
+- RPC/序列化、DAP/GDB 转换、FLM RAM 算法开销可能不利；
+- OpenOCD 的 C 实现和成熟驱动可能在某些 adapter/target 上更稳定；
+- 最终应使用 `probe-rs benchmark`（只测 probe/链路）和实际目标的 Flash/调试吞吐、时延做对比；
+- 对时延敏感操作，避免 RPC 远程调用，使用本地库/CLI。
+
+#### 15.8 选型建议
+
+##### 15.8.1 决策表
+
+| 需求 | 推荐 |
+| --- | --- |
+| Rust/Cargo 项目、VSCode DAP、RTT/defmt、SVD | probe-rs |
+| 需要把调试库嵌入闭源产品 | probe-rs（MIT/Apache） |
+| 需要 DAP 原生变量/Rust 类型渲染/SVD | probe-rs |
+| 需要 RTOS 任务视图 | OpenOCD |
+| 需要 SVF/边界扫描 | OpenOCD |
+| 需要 MIPS/ARC | OpenOCD |
+| 需要大量特殊 probe/target 配置 | OpenOCD |
+| 需要自带 GDB + 软件断点/观察点 + 半主机 | OpenOCD（或 probe-rs + GDB 前端，但功能受限） |
+| 需要 RPC 多客户端/远程实验台 | probe-rs serve |
+| 需要 CMSIS-Pack/FLM 目标库 | probe-rs |
+| 需要 CI 自动化/JSON 机器接口 | probe-rs（`mi`/RPC） |
+
+##### 15.8.2 混用策略
+
+常见组合：
+
+1. **probe-rs 烧录 + OpenOCD 调试**：`probe-rs run/download` 负责 Flash，OpenOCD 负责 RTOS/GDB/特殊调试；需要先释放探针，再启动 OpenOCD；
+2. **probe-rs 负责 RTT/CI，OpenOCD 负责板级 bring-up/SVF**：CI 用 probe-rs serve/CLI，实验室用 OpenOCD 做边界扫描/RTOS 调试；
+3. **同一代码库两套 target 定义**：probe-rs 用 YAML，OpenOCD 用 Tcl；必须分别维护并验证内存图/Flash 算法一致；
+4. **不能同时占用同一个探针**：USB/WinUSB/内核驱动通常不支持两个进程同时打开；需要进程间调度/人工切换，不要把“两个工具同时运行”当成支持；
+5. **版本/许可证**：混用不改变各自许可义务；把 OpenOCD 作为独立进程使用与链接进闭源产品是不同问题，需法务确认。
+
+##### 15.8.3 何时不要混用
+
+- 项目只需要一套工具且目标/探针在 probe-rs 覆盖内：不要为“保险”引入 OpenOCD，增加配置/权限/驱动冲突；
+- 需要单一可复现 CI 镜像：优先选一种，避免两套 udev/驱动/配置；
+- 团队没有 GDB/RTOS 需求：probe-rs 的 DAP/CLI/RTT 足够，OpenOCD 的额外能力反而是维护负担。
+
+#### 15.9 本章小结
+
+- probe-rs 是库优先、Rust/Cargo/DAP/RTT 体验优先的现代工具；OpenOCD 是 GDB/Tcl/板级生态优先的老牌守护进程。
+- 许可差异（MIT/Apache vs GPL）对商业嵌入具有决定性影响。
+- probe-rs 在 Rust 生态、CMSIS-Pack/FLM、DAP、RTT/defmt、SVD、远程 RPC 上更强；OpenOCD 在 RTOS、SVF/边界扫描、MIPS/ARC、probe/target 覆盖和成熟 GDB 上更强。
+- 两者的调试前端/断点能力不同：probe-rs DAP 体验好但单核、GDB stub 功能有限；OpenOCD 依赖 GDB，软件断点/观察点/RTOS 更成熟。
+- 混合使用是现实策略，但必须解决探针独占、配置双份维护、版本/许可和 CI 可复现性问题。
+- 最终选型应从“架构/探针覆盖、前端、RTOS/SVF 需求、许可、团队语言栈、CI/远程”几个硬约束出发，而不是笼统比较功能数量。
+
+下一章给出 RTT 的实战价值、主要风险和落地/迁移路径。
 
 ### 第 16 章 实战价值、风险与选型
 
-- 16.1 RTT 的实战价值与边界
-- 16.2 主要风险：BlockIfFull、调试口依赖、RAM 成本、Cache、多任务竞争、量产不可用
-- 16.3 适用与不适用场景
-- 16.4 采用路径：新项目、迁移、与 OpenOCD 混用
-- 16.5 团队落地建议
-- 16.6 本章小结
+#### 16.1 RTT 的实战价值与边界
+
+##### 16.1.1 价值
+
+RTT 最大的价值是**在只有调试接口、没有额外 UART 引脚/硬件资源的情况下，实现双向、多通道、低开销的运行时通信**：
+
+- 固件 `println!`/`defmt`/Zephyr 日志直接到主机；
+- 主机可以向目标发送命令，做交互式 shell、参数注入、测试控制；
+- 多个通道隔离不同子系统（日志、trace、命令、二进制流）；
+- 与 probe-rs 的 `run`/DAP/RPC 集成，开发体验好；
+- 在 ARM/RISC-V/Xtensa 上复用同一套内存访问抽象；
+- 与 SWO/ITM 相比，不需要专用 trace 引脚/探针 SWO 能力，只需要调试器能读写 RAM。
+
+对 Rust 嵌入式项目尤其有吸引力：
+
+- `defmt` 的压缩格式 + probe-rs 的 ELF 表解码；
+- `cargo run` runner 直接出日志；
+- `embedded-test` 让 HIL/CI 能拿测试结果；
+- `probe-rs` 的 DAP/GDB 与 RTT 共享会话。
+
+##### 16.1.2 边界
+
+RTT 不是“无限日志”：
+
+- 控制块和通道缓冲占用**目标 RAM**；
+- 需要固件在运行早期初始化控制块；
+- 主机必须通过调试接口持续轮询；没有主机就没有消费者；
+- 缓冲是环形结构，消费不及时会丢数据或阻塞；
+- 目标缓存/硬件调试权限会影响可见性；
+- 目标复位/低功耗/安全锁定后可能不可用；
+- 它不是网络协议、没有可靠传输/重传/持久化/加密；
+- 它不是生产遥测/崩溃上报通道，不能替代 Flash 日志、持久化日志、远程上报。
+
+##### 16.1.3 RTT、ITM/SWO、UART 的取舍
+
+| 通道 | 引脚/硬件 | 主机依赖 | 双向 | 适合 |
+| --- | --- | --- | --- | --- |
+| RTT | 无需额外引脚，RAM | 调试器轮询 | 是 | 研发日志、交互、测试 |
+| ITM/SWO | SWO 引脚/探针支持 | 探针接收 trace | 基本单向 | 高频事件/硬件 trace |
+| UART | 需要引脚/外设 | 独立串口 | 是 | 生产日志、现场诊断、无调试器场景 |
+| 内存 trace | 目标 trace 组件 | 调试器读取 | 否 | 短时爆发、时间敏感 |
+
+RTT 是“开发台”工具；现场/量产应优先考虑 UART、持久化日志或受控的远程上报。
+
+#### 16.2 主要风险
+
+##### 16.2.1 `BlockIfFull`：目标被日志卡住
+
+RTT 的通道模式默认可以是 `BlockIfFull`；probe-rs CLI 默认把 RTT 配置为 `BlockIfFull`，defmt 通道在未显式配置时也会被强制为 `BlockIfFull`。
+
+风险：
+
+- 主机没有消费（窗口关闭、进程崩溃、调试器断线、CI job 被取消）时，目标写满缓冲后会在写 RTT 的位置阻塞；
+- 如果阻塞发生在中断关闭/临界区内，会引发看门狗复位或系统死锁；
+- `defmt` 的全局通道尤其容易成为单点；
+- 多个任务同时写同一通道时，目标侧还需要锁，`BlockIfFull` 会把锁争用放大。
+
+缓解：
+
+- 对实时路径/ISR 使用 `NoBlockSkip` 或 `NoBlockTrim`；
+- 增大缓冲并保证持续消费者；
+- 把日志通道与关键任务解耦（ring buffer + 后台 flush）；
+- 不要在关中断临界区写 RTT；
+- 在 CI/自动化里明确消费者退出/重连策略；
+- 不要无条件依赖默认 `BlockIfFull`。
+
+##### 16.2.2 调试口依赖
+
+RTT 需要调试接口可访问：
+
+- 量产固件可能禁用调试口、烧断 fuse、启用 secure debug 认证；
+- 低功耗模式可能关闭调试电源/时钟；
+- 安全启动/TrustZone 可能限制 RAM 访问；
+- 某些目标在复位后需要 debug authentication 才能 attach；
+- 远程实验台还依赖探针/server/网络。
+
+因此：
+
+- RTT 不能作为现场设备的唯一诊断通道；
+- 产品发布前要定义调试口生命周期（研发开放 → 试产受控 → 量产关闭/认证）；
+- 不要在生产固件中保留无条件 RTT 初始化/缓冲占用；
+- 现场诊断应依赖 UART/持久化日志/遥测；调试口只在返修/授权时启用。
+
+##### 16.2.3 RAM 成本
+
+RTT 需要：
+
+- 16 字节 magic + 头部 + 每个通道的描述符；
+- 每个通道的 `size` 字节缓冲区（实际可用 `size-1`）；
+- 固件侧的同步/包装代码；
+- 启用 defmt 时的 defmt 数据/格式化代码；
+- 扫描/初始化开销。
+
+对 RAM 很小的目标：
+
+- 缓冲区大小直接影响可用堆/栈；
+- 多通道会把 RAM 切成很多小块；
+- RTT 控制块可能被链接器放到不该放的位置（尤其 `.bss`/自定义段）；
+- 图像/RAM boot 场景需要把 RTT 区放到正确的 RAM 段。
+
+建议：
+
+- 定义清楚的 RAM budget（控制块 + 缓冲 + 栈 + 其他诊断）；
+- 只保留必要通道；
+- 对生产构建编译掉 RTT；
+- 用链接器 section/符号确保控制块位于预期 RAM。
+
+##### 16.2.4 Cache 一致性
+
+RTT 是共享内存：
+
+- Cortex-M7 等 D-Cache 可能让主机读到旧数据/看不到写指针更新；
+- RISC-V 可能有 CacheSync 钩子（取决于目标/厂商）；
+- Xtensa 侧 cache maintenance 支持有限/有 TODO；
+- 目标 CPU 与调试器对共享内存的视图可能不一致。
+
+缓解：
+
+- 把 RTT 控制块/缓冲放在 non-cacheable 区域；
+- 固件在写 RTT 前后做 cache clean/invalidate（需架构支持）；
+- 避免把 RTT 放在与 DMA/CPU 共享的易失区域；
+- 对 cache 问题做专项测试（不只是“能打印”）。
+
+##### 16.2.5 多任务竞争
+
+RTT 协议假设单生产者/单消费者，但目标应用可能：
+
+- 多个任务/中断写同一通道；
+- 一个任务写、一个任务读 down channel；
+- 主机端多个消费者（DAP 窗口 + RTT UI + RPC 客户端）；
+- 目标侧 ring buffer 没有跨任务锁，指针更新可能竞争。
+
+风险：
+
+- 数据交错/丢失；
+- `ReadPointerChanged` 导致重连；
+- `BlockIfFull` 下锁持有者被阻塞，其他任务陪葬；
+- down channel 的短写/丢弃。
+
+缓解：
+
+- 一个通道一个 producer；需要共享时加目标侧临界区；
+- 使用独立通道而不是多任务共用；
+- 主机侧保证一个通道一个消费者（通过 RPC server 集中）；
+- 对 down channel 做重试/队列；
+- 关键路径使用非阻塞模式并接受丢弃。
+
+##### 16.2.6 生产不可用/安全风险
+
+RTT 不是生产遥测：
+
+- 生产设备没有主机轮询；
+- 调试口暴露是攻击面（内存读写、固件提取、绕过安全）；
+- RTT 可能泄露敏感日志/密钥/内存；
+- 远程 server 如果没有正确鉴权/TLS，会把调试能力暴露给网络；
+- `probe-rs serve` 的 `HostFiles::Deny` 只限制半主机访问主机文件，不解决 RTT/固件数据本身的机密性；
+- RTT 的日志可能包含地址/符号/堆栈，不适合直接上传公开 issue（见第 11 章的 report 隐私）。
+
+结论：RTT/调试能力应视为**研发和授权服务设施**，不是量产产品的运行时依赖。
+
+##### 16.2.7 其他常见风险
+
+- attach 时序：固件未初始化 RTT 时找不到控制块；复位后残留旧控制块；
+- ELF 不匹配：旧 ELF 的 `_SEGGER_RTT` 地址/通道布局与目标不一致；
+- scanning：没有 ELF 符号/no `--scan-region` 时不轮询；
+- 通过 core 轮询（没有 memory port）可能导致 halt，破坏实时性；
+- 缓冲区大小 `size-1`、通道数 255、名称 128 字节等协议上限；
+- 低功耗/睡眠下调试不可用；
+- 多核目标上 RTT 绑定某个 core/memory port，选错 core 会读不到；
+- 远程上传/临时文件/令牌管理带来的运维风险。
+
+##### 16.2.8 风险矩阵
+
+| 风险 | 影响 | 缓解 |
+| --- | --- | --- |
+| `BlockIfFull` + 无消费者 | 目标冻结/看门狗 | 非阻塞模式、保证消费者、ISR 不写 |
+| 调试口被禁用 | RTT 完全不可用 | 调试口生命周期策略、现场日志 |
+| RAM 不足 | 缓冲被挤占/链接失败 | RAM budget、单通道、生产编译掉 |
+| Cache 不一致 | 日志丢失/乱码 | non-cacheable、cache maintenance、测试 |
+| 多任务写同一通道 | 数据交错/死锁 | 每通道单 producer、锁、独立通道 |
+| 量产误用 | 安全/稳定性/合规风险 | 研发/量产构建分离、安全评审 |
+| 远程 server 暴露 | 未授权调试 | SSH/回环/TLS、ProbeAccess、网络安全 |
+| ELF/控制块不匹配 | 找不到/读错通道 | 版本一致、清理控制块、扫描区域 |
+
+#### 16.3 适用与不适用场景
+
+##### 16.3.1 适合
+
+- 芯片 bring-up、外设/驱动调试；
+- 开发板/实验台上的日志、交互 shell、参数注入；
+- Rust + defmt 项目；
+- 自动化测试/HIL/CI（`run` + `embedded-test`）；
+- 多通道日志（日志/命令/trace）且 RAM 有余量；
+- 需要原生 DAP/VSCode、SVD 外设视图、Rust 类型渲染；
+- 需要远程实验台（probe-rs serve）且网络/权限受控；
+- 需要可嵌入的 MIT/Apache 调试库。
+
+##### 16.3.2 有条件适合
+
+- RAM 很小：必须严格裁剪缓冲/通道；
+- 安全启动/调试认证：必须在授权流程内使用；
+- 低功耗：需要在唤醒/调试状态下使用；
+- 硬实时：必须使用非阻塞 RTT 并接受丢日志，或改用 ITM/UART；
+- 多核：需要明确 RTT 绑定哪个 core/memory port；
+- 多任务：需要目标侧锁/通道隔离；
+- OpenOCD 已有 RTOS/SVF 需求：可能混合而非替代。
+
+##### 16.3.3 不适合
+
+- 量产固件的现场日志/远程遥测；
+- 调试口被永久关闭/安全熔断的设备；
+- 只有极小 RAM/无法为诊断预留空间的设备；
+- 安全关键/生命关键系统，把 RTT 当安全相关通道；
+- 需要严格硬实时且无法接受 `BlockIfFull` 的系统；
+- 需要 RTOS 任务视图/SVF/边界扫描/MIPS/ARC 的团队（应选 OpenOCD 或混合）；
+- 希望 RTT 替代 UART/持久化日志作为唯一故障诊断手段的产品。
+
+#### 16.4 采用路径
+
+##### 16.4.1 新项目
+
+推荐顺序：
+
+1. **验证目标/探针**：`probe-rs list`/`info`，确认 target 存在、探针能 attach；
+2. **烧录路径**：安装 probe-rs，配置 `.cargo/config.toml` runner，先用 `probe-rs run`/`download` 验证 Flash；
+3. **RTT/defmt**：接入 RTT 库/defmt；配置通道大小、模式；把 RTT 缓冲放到合适的 RAM 段；先只开一个日志通道；
+4. **DAP**：配置 VSCode launch（`coreConfigs`、`rttEnabled`、`svdFile`、`catchHardFault` 等），验证栈/变量/断点；
+5. **配置固化**：`.probe-rs.toml` presets/探针表，仓库内固定 runner/launch 配置；
+6. **自动化**：`probe-rs run` 退出码、embedded-test、smoke-tester/HIL；必要时 `probe-rs serve`；
+7. **安全/量产**：定义调试口在生产构建中的开关/认证/移除；RTT 缓冲在 release 构建中裁剪或关闭。
+
+不要一开始就引入所有高级能力；先把“烧录 + RTT + 可重复 CI”跑通，再引入 DAP/SVD/远程。
+
+##### 16.4.2 从 OpenOCD/GDB 迁移
+
+步骤：
+
+1. **盘点**：目标架构、探针、现有 RTOS/SVF/边界扫描/MIPS/ARC 需求；
+2. **PoC 一个板卡**：用 probe-rs 验证 flash、RTT、断点、栈/变量；不要直接全量切换；
+3. **目标 YAML 校验**：用 `target-gen`/`target-gen reformat --check`，对照原 target 配置的 memory map/Flash 算法；
+4. **保留 OpenOCD 回退**：RTOS/SVF/特殊探针继续用 OpenOCD；先只迁移烧录/RTT/CI；
+5. **冻结版本**：固定 probe-rs/探针驱动/目标 YAML 版本，避免自动升级破坏；
+6. **CI 化**：把 smoke-tester/HIL、基准、`--report`（注意隐私）接入；
+7. **切换/回滚**：定义回滚条件（Flash 失败率、RTT 丢日志、调试功能缺失、板卡兼容性问题）；
+8. **许可证评估**：如果要把工具嵌入/分发，确认 MIT/Apache 与 GPL 的边界。
+
+##### 16.4.3 与 OpenOCD 混用
+
+推荐分工：
+
+| 任务 | 工具 |
+| --- | --- |
+| 烧录/CI/自动化 | probe-rs |
+| RTT/defmt/CLI 日志 | probe-rs |
+| DAP/VSCode/SVD | probe-rs |
+| RTOS 任务视图 | OpenOCD |
+| SVF/边界扫描 | OpenOCD |
+| MIPS/ARC | OpenOCD |
+| 特殊探针/冷门目标 | 视支持情况，可能要 OpenOCD |
+
+混用规则：
+
+- **同一探针同一时刻只能一个工具持有**；切换前显式释放；
+- 不要把 probe-rs 和 OpenOCD 同时连同一个目标；
+- 两套 target 描述要同步维护，尤其 memory map/Flash 范围；
+- 用脚本/文档规定切换顺序；
+- 远程实验台用 probe-rs serve 时，OpenOCD 不能同时直接占用该探针；
+- 许可证/分发：OpenOCD 作为独立进程还是链接进产品，需要法务确认。
+
+##### 16.4.4 选择清单
+
+在立项/PoC 前回答：
+
+1. 架构是否在 probe-rs 覆盖内（ARM/RISC-V/Xtensa）？是否需要 MIPS/ARC？
+2. 是否需要 RTOS 任务视图、SVF、边界扫描？
+3. 前端是 VSCode/DAP 还是 GDB/RTOS？
+4. 是否需要 RTT/defmt/Zephyr/embedded-test？
+5. 是否需要 MIT/Apache 可嵌入许可？
+6. 是否需要远程/多用户/CI（probe-rs serve）？
+7. 目标/探针是否在支持矩阵内？谁维护 YAML/FLM？
+8. 量产是否关闭调试口？RTT 是否会被生产依赖？
+9. RAM/时序/安全预算是否允许？
+10. 失败时的回退方案是什么？
+
+##### 16.4.5 PoC 指标
+
+建议在真实板卡上量化：
+
+- attach 成功率、Flash 成功率/耗时、reset 行为；
+- RTT 通道吞吐/丢日志率、`BlockIfFull` 对时序的影响；
+- DAP 栈/变量/断点体验、SVD 读取副作用；
+- RTOS 任务/SVF/特殊探针是否必须保留 OpenOCD；
+- CI/HIL 稳定性与 flaky 率；
+- 远程 server 的延迟/认证/文件上传；
+- 许可证/分发影响。
+
+#### 16.5 团队落地建议
+
+##### 16.5.1 配置与版本
+
+- 固定 probe-rs 版本、目标 YAML/FLM 版本、探针驱动版本；
+- 仓库内保留 `.cargo/config.toml` runner、`.probe-rs.toml` presets/探针表、DAP launch 配置；
+- 使用 `target-gen` 生成/格式化目标，review diff；
+- 不在多个工具间共享未校验的 target 描述；
+- 远程 server 的 users/tokens 配置纳入安全审查。
+
+##### 16.5.2 目标描述与 Flash
+
+- 为目标家族指定 owner（YAML/FLM/sequence）；
+- 生成/更新后用 dry-run + HIL 验证；
+- 对 Flash 算法/内存图的错误保留回归测试（参考第 14 章的 dry-run fixtures）；
+- 避免手工修改生成文件而不标记来源；
+- 关注 `generated_from_pack`/`pack_file_release`。
+
+##### 16.5.3 RTT 使用规范
+
+- 定义 RAM budget；
+- 默认非阻塞/有限阻塞策略，不要在所有通道无脑 `BlockIfFull`；
+- ISR/临界区不写 RTT；
+- 每通道单 producer；多任务共享时加锁或分通道；
+- 保证主机消费者（CI/IDE）持续运行；
+- 调试口启停纳入产品生命周期；
+- 生产构建裁剪/移除 RTT 与调试代码。
+
+##### 16.5.4 测试与 CI
+
+- 单元测试/nextest + target 格式检查；
+- HIL 用 smoke-tester/embedded-test；PR 标签控制；
+- 基准使用 bench-report/基线噪声；
+- 失败时用 `--report`，但注意 ELF/日志隐私；
+- 远程 CI 用 `probe-rs serve`，限制 ProbeAccess、用 SSH/回环/可信网络；
+- 失败/回滚流程明确（保留 OpenOCD/旧固件烧录方案）。
+
+##### 16.5.5 安全
+
+- 生产关闭调试口或启用 secure debug；不要保留默认开放；
+- RTT/日志可能泄露敏感信息，评审内容/清理；
+- `probe-rs serve` 不要直接暴露公网；用 SSH/反向代理 TLS/防火墙；
+- 令牌高熵、最小权限；Unix socket 权限；
+- 远程上传临时文件/磁盘清理；
+- 许可证/供应链（cargo-deny、发布的 attestations）纳入合规。
+
+##### 16.5.6 团队能力与分工
+
+- 至少一人负责 target YAML/FLM/序列与 HIL；
+- 至少一人负责 CI/远程实验台/安全；
+- 开发培训：RTT 风险、DAP/GDB 限制、如何读日志/report；
+- 文档：本地/远程连接、探针表、presets、回退；
+- 对“线程=core”“无 RTOS 视图”“无软件断点/观察点”“无 ETM”有明确预期，避免误用。
+
+#### 16.6 本章小结
+
+- RTT 的实战价值是研发阶段的低引脚、多通道、可交互调试；它不是生产遥测/现场诊断方案。
+- 主要风险是 `BlockIfFull`、调试口生命周期、RAM/时序预算、Cache 一致性、多任务竞争和生产安全；这些风险必须通过固件设计、配置和流程控制，而不是依赖工具自动解决。
+- 适用场景是 bring-up、开发台、Rust/defmt、HIL/CI、DAP/SVD 调试；不适用场景是量产现场日志、调试口关闭的设备、极小 RAM、安全关键核心链路、需要 RTOS/SVF/MIPS/ARC 的场景。
+- 采用路径应分阶段：烧录/RTT → DAP/SVD → CI/HIL → 安全/量产策略；迁移时保留 OpenOCD 回退，混用时严格串行探针。
+- 团队落地要固定版本/配置/目标 YAML、建立 HIL 与基准、明确调试口/RTT 规范、审查远程安全与许可证；把 RTT 当作研发基础设施，而不是产品运行时依赖。
+
+至此，从项目概览、核心库、调试/观测、工具/插件、测试/发布到风险和选型的主线已经完整串起来；后续的附录可以按前文索引补充 crate 清单、CLI 速查、探针/目标矩阵和关键源码位置。
 
 ## 附录
 

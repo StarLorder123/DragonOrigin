@@ -1457,6 +1457,20 @@ ExecutionContext:
 5. **延迟加载**: 调试信息按需加载（`SymbolFileOnDemand`）
 6. **集群内存管理**: `ValueObject` 使用共享集群管理生命周期
 
+## 调试信息消费：与 LLVM Source Level Debugging 的衔接
+
+LLDB 作为 LLVM 生态的原生调试器，其符号解析、变量求值与栈帧还原直接消费 LLVM 编译器（详见《[LLVM Compiler Analysis](../llvm/llvm-compiler-analysis.md)》的源码级调试机制）在 IR → CodeGen 阶段产出的调试产物：
+
+| LLVM 编译器产物（生产端） | 二进制/对象文件载体 | LLDB 消费端组件与处理机制 |
+| --- | --- | --- |
+| **Debug Records (`#dbg_value` / `#dbg_declare` / `#dbg_assign`) + `LiveDebugValues`** | DWARF `.debug_loclists` / `.debug_loc`（PC 区间到寄存器/栈槽映射） | `SymbolFileDWARF` 解析 `DW_AT_location`；`ValueObjectVariable` 按当前栈帧 PC 查找命中的位置条目 |
+| **`DIExpression`（含 `DW_OP_LLVM_fragment`、`DW_OP_stack_value`）** | DWARF 位置表达式字节码 | `DWARFExpression::Evaluate()` 栈式求值器还原寄存器、内存或只读隐式值；遇到碎片化变量（SROA）按 `DW_OP_piece` / `DW_OP_bit_piece` 拼接完整对象 |
+| **内联位置链（`DILocation.inlinedAt`）** | `DW_TAG_inlined_subroutine` + `DW_AT_abstract_origin` | `StackFrameList` 与 `Block` 构造虚拟内联栈帧（Inlined Frame），使 `bt` / `step in` / `step over` 在无真实物理栈帧时仍呈现源级调用栈 |
+| **Name Accelerator Tables** | DWARF 5 `.debug_names` 或 Apple `.apple_names` / `.apple_types` | `DebugNamesDWARFIndex` / `AppleDWARFIndex` 直接哈希查找基名，避免像传统 `.debug_pubnames` 那样被迫全量扫描所有 CU DIE |
+| **CodeView 发射层（`CodeViewDebug`）** | Windows `.pdb` / COFF `.debug$S` & `.debug$T` | `SymbolFileNativePDB` / `SymbolFilePDB` 插件无缝加载类型、局部变量位置与源码行号 |
+
+> **优化代码调试的典型现象归因**：在 LLDB 中看到 `<variable optimized out>`，通常对应 LLVM CodeGen 阶段某 SSA 值在 SelectionDAG 中被指令融合消除、或在寄存器分配/指令调度后 `LiveDebugValues` 无法在当前 PC 所在基本块建立有效位置断言，从而在该地址区间缺失有效的 DWARF Location List 条目。
+
 ## 专业术语表
 
 ### LLDB 调试器术语

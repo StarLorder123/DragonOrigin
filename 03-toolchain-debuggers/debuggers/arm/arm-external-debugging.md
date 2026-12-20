@@ -169,6 +169,23 @@ ROM 表按偏移依次给出 SCS、DWT、FPB、ITM、TPIU、ETM 六项，读一�
 
 **数据观察点**由 DWT 的比较器提供（C1.8，C1-719–C1-731）。`DWT_CTRL.NUMCOMP` 给出比较器数量（0–15），`DWT_FUNCTIONn` 的 `FUNCTION` 字段决定动作：`0100` 是指令地址（PC）观察点，`0101`/`0110`/`0111` 分别是数据读/写/读写观察点，`0001`–`0011`、`11xx` 等组合则产生数据 trace 包。地址比较可以用 `DWT_MASKn` 做范围匹配，数据值比较不能。`DWT_FUNCTIONn.MATCHED`（bit[24]）记录“自上次读该寄存器以来是否匹配过”，读即清零，可以用来做轮询式观察。**观察点是异步事件**，按中断方式处理，因此停机时 `DebugReturnAddress` 落在触发访问之后的第一条未执行指令上（具体是哪条由实现决定）——这与 `BKPT` 断点“停在被断指令地址”的语义不同。`DWT_PCSR` 可以非侵入地采样 PC，但它返回 `0xFFFFFFFF` 并不等于“内核已停机”（Debug state 下确实如此，但权限不足时也是这个值），判断停机只能用 `DHCSR.S_HALT`（C1.8.5，C1-736）。
 
+若要实现“**向某地址写入特定值时停机**”，需启用 **DWT 数据值匹配与 `LinkAddr` 链接机制**（C1.8，C1-725–C1-729）：
+- **硬件约束**：仅从比较器 1 起连续编号的比较器支持数据值匹配（不支持时 `DATAVMATCH` 为 RAZ/WI；比较器 0 仅在其余所有比较器均支持时才支持）；启用数据值匹配时 `DWT_MASKn` 与 `EMITRANGE` 必须为 0（否则匹配时 UNPREDICTABLE）。
+- **数据宽度填入规则（`DATAVSIZE`）**：字（32-bit）直接写 `DWT_COMPn`；半字（16-bit）必须把目标值**同时复制到 `DWT_COMPn` 的高/低两个半字**；字节（8-bit）必须把目标值**复制到 4 个字节**中。
+- **`LinkAddr` 地址链接规则**：
+  - 被链接用作地址匹配的比较器 `m` 必须将 `DWT_FUNCTIONm.FUNCTION` 设为 `0000`（不独立触发事件），但可配置 `DWT_MASKm` 实现地址范围匹配。
+  - 若 `DWT_FUNCTIONn.LNK1ENA == 0`（仅支持单地址链接）：`DATAVADDR0 = n` 表示不限地址、匹配任意符合读/写类型的数据访问；`DATAVADDR0 = m` 表示仅当比较器 `m` 地址同时命中时才触发。
+  - 若 `DWT_FUNCTIONn.LNK1ENA == 1`（支持双地址链接）：`DATAVADDR0/1` 均写 `n` 为不限地址；均写 `m` 为单地址链接；分别写 `m` 和 `p` 则在命中 `m` **或** `p` 且数据值相符时触发。
+- **精确 vs 非精确匹配**：`LinkAddr` 下数据匹配是否对地址严格精确由实现定义（IMPLEMENTATION DEFINED）。在非精确匹配实现中，若半字观察点挂在地址 `m`，一次覆盖 `m` 的 32 位字访问中只要 `[15:0]`、`[23:8]` 或 `[31:16]` 任一片段等于 `DWT_COMPn` 就可能触发观察点，即使该值并非落在地址 `m` 本身（Example C1-1，C1-727）。
+
+| `DWT_FUNCTIONn.FUNCTION` | `DATAVMATCH=0`（地址/周期比较） | `DATAVMATCH=1`（数据值比较） |
+| --- | --- | --- |
+| `0000` | 禁用（可作 `LinkAddr` 辅助地址比较器） | 禁用 |
+| `0001`–`0011` | 产生数据 trace 包（地址/值/PC 等组合） | 产生数据 trace 包 |
+| `0100` | 指令地址（PC）观察点（或 `CYCMATCH=1` 时周期匹配） | 保留/不可用 |
+| `0101` / `0110` / `0111` | 数据 **读 / 写 / 读写** 观察点（`DWTTRAP`） | 数据 **读 / 写 / 读写** 值匹配观察点（`DWTTRAP`） |
+| `1000`–`1011` | 向 ETM 发送 `CMPMATCH[n]` 触发信号（读/写/指令） | 向 ETM 发送 `CMPMATCH[n]` 数据值匹配触发 |
+
 **单步**由 `DHCSR.C_STEP` 控制，一次单步最多取一次异常入口（只有一次压栈），完成后置 `DFSR.HALTED` 并回到 Debug state（C1.5.1，C1-695）。注意步事件是“在被单步指令的下一条指令上生效”，所以它与其它异常/调试事件的优先级关系是相对下一条指令而言的（C1.5.3，C1-698）。
 
 ### 5.5 复位、认证与权限：为什么“写了却没停”
@@ -186,6 +203,20 @@ ROM 表按偏移依次给出 SCS、DWT、FPB、ITM、TPIU、ETM 六项，读一�
 复位有两级，调试含义不同（C1.4，C1-693）：本地复位会把处理器**带出** Debug state，但不复位调试逻辑，因此 `C_DEBUGEN` 保持、`C_HALT` 变 0；上电复位会把 `C_DEBUGEN` 清零。要让内核在复位释放后立刻停住，必须同时置 `C_DEBUGEN=1` 和 `DEMCR.VC_CORERESET=1`，处理器离开复位时会把 `C_HALT` 置 1（C1.4.1，C1-693）。架构**不保证**能调试上电复位，也不提供区分上电复位与本地复位的手段——这是“为什么第一次连上时抓不到 reset”的架构原因，不是探针的问题。
 
 最后一条实践警告来自架构本身：通过 DAP 访问可以在软件运行时改系统控制和配置字段，架构对这种并发更新不提供任何保证，甚至可能比 UNPREDICTABLE 更糟；Arm 明确建议调试器不要在软件运行时做 MPU 或 FPB 地址重映射（C1.2，C1-686）。
+
+### 5.6 硬件能力确认、CoreSight 软件锁与 TPIU SWO 寄存器
+
+除了从 `0xE00FF000` 遍历 ROM 表外，在调试器初始化和 SWO 排障时还有三组手册明确规定的底层寄存器（B4-648、C1-750–C1-754、D1-767）：
+
+1. **CPU 侧调试模型确认（`ID_DFR0`，`0xE000ED48`）**：
+   - 仅特权级可访问（固定实现）。`bits[23:20]`（`Debug model, M profile`）为 `0b0001` 表示支持基于内存映射的 Armv7-M 调试架构，`0b0000` 表示不支持；可与 ROM 表相互印证。
+2. **CoreSight 软件锁（`LAR` / `LSR`）**：
+   - 位于组件基址偏移 `0xFB0`（`LAR`，WO，读回 UNKNOWN）与 `0xFB4`（`LSR`，RO，未实现时 RAZ）。
+   - 核心规则：**软件锁只限制片上软件（CPU 侧）误写调试/trace 寄存器，外部调试器经由 DAP 发起的访问不受软件锁限制**；但若目标固件自身想配置 ITM/ETM，必须先向 `LAR` 写入 CoreSight 解锁密钥 `0xC5ACCE55`。
+3. **TPIU SWO 输出关键寄存器**：
+   - **`TPIU_TYPE`（`0xE0040FC8`，RO）**：先读能力位——`NRZVALID`[11]（支持 UART/NRZ SWO）、`MANCVALID`[10]（支持 Manchester SWO）、`PTINVALID`[9]（`0` 支持并行 trace 口、`1` 不支持）。若 `NRZVALID` 与 `MANCVALID` 均为 0，则 `TPIU_ACPR` 为 UNK/SBZP。
+   - **`TPIU_SPPR`（`0xE00400F0`，RW）**：`TXMODE`[1:0] 选择输出协议：`00` 并行口、`01` 异步 SWO Manchester、`10` 异步 SWO NRZ（`11` 保留，选择未实现模式为 UNPREDICTABLE）。
+   - **`TPIU_ACPR`（`0xE0040010`，RW）**：`SWOSCALER`[15:0] 决定 SWO 波特率：`SWO 输出时钟 = Asynchronous_Reference_Clock / (SWOSCALER + 1)`。写入该寄存器会立即改变预分频器；若在 TPIU 正在发送数据时修改，输出流为 UNPREDICTABLE，因此必须在关闭/静默阶段完成配置。
 
 ## 6. 对照 RISC-V：能类比的是什么，不能类比的是什么？
 
@@ -213,6 +244,7 @@ ROM 表按偏移依次给出 SCS、DWT、FPB、ITM、TPIU、ETM 六项，读一�
 | 地址 | 名称 | 类型 | 关键位 / 约束 | 出处 |
 | --- | --- | --- | --- | --- |
 | `0xE000ED30` | `DFSR` | RW | `EXTERNAL`/`VCATCH`/`DWTTRAP`/`BKPT`/`HALTED`；写 1 清零 | C1-699 |
+| `0xE000ED48` | `ID_DFR0` | RO | `bits[23:20]=0b0001` 表示支持 M-profile 内存映射调试模型；仅特权访问 | B4-648 |
 | `0xE000EDF0` | `DHCSR` | RW | `DBGKEY`；`S_RESET_ST`/`S_RETIRE_ST` 读清；`C_MASKINTS` 与 `C_HALT` 耦合 | C1-700 |
 | `0xE000EDF4` | `DCRSR` | WO | `REGWnR`[16]、`REGSEL`[6:0]；仅 Debug state 可访问 | C1-703 |
 | `0xE000EDF8` | `DCRDR` | RW | 数据寄存器；复位值 UNKNOWN；可作消息通道 | C1-704 |
@@ -234,6 +266,7 @@ ROM 表按偏移依次给出 SCS、DWT、FPB、ITM、TPIU、ETM 六项，读一�
 | `0xE00400F0` | `TPIU_SPPR` | RW | `TXMODE`：并行 / Manchester / NRZ | C1-753 |
 | `0xE0040FC8` | `TPIU_TYPE` | RO | `NRZVALID`/`MANCVALID`/`PTINVALID`/`FIFOSZ` | C1-753 |
 | `0xE00FF000` | ROM 表 | RO | 条目 bit[0] 表示组件实现；`0xFCC` 为 `MEMTYPE` | C1-686 |
+| `基址+0xFB0/0xFB4` | `LAR` / `LSR` | WO / RO | CoreSight 软件锁（解锁密钥 `0xC5ACCE55`）；DAP 访问不受锁限制 | D1-767 |
 
 ## 8. 复核清单
 
