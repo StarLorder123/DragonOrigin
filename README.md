@@ -1,13 +1,13 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **58 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **59 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
 ```
 DragonOrigin/
 ├── 01-programming-languages/    # 编程语言：C、Dart、Go、JavaScript/TypeScript、Python、Rust
-├── 02-application-development/  # 应用开发：前端框架、构建工具、后端架构、软件工程
+├── 02-application-development/  # 应用开发：前端框架、构建工具、后端架构、软件工程、软件测试
 ├── 03-toolchain-debuggers/      # 工具链与调试器：VSCode、调试器、编译原理、LLVM
 ├── 04-computer-systems/         # 计算机基础与系统：操作系统、网络、Linux/运维、安全
 ├── 05-ai-and-data/              # 人工智能与数据：机器学习、数据库与数据仓库
@@ -20,14 +20,14 @@ DragonOrigin/
 ## 内容主题
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
-- **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式
+- **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式、软件测试与质量工程
 - **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
 
 ## 笔记索引
 
-> 共 58 篇，按 5 个领域、20 个小类组织；各小类内按由浅入深排列。
+> 共 59 篇，按 5 个领域、21 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -96,6 +96,10 @@ _前端、后端、高并发架构与软件工程_
 - [Electron基础](02-application-development/software-engineering/electron-basics.md) — 进程模型、上下文隔离与 IPC
 - [MarkDown编辑器](02-application-development/software-engineering/markdown-editor.md) — Markdown 语法与 marked 解析器
 - [Web Shell的设计与实现](02-application-development/software-engineering/web-shell.md) — 双进程架构、xterm.js 与 ssh2
+
+#### 软件测试
+
+- [软件测试与质量工程](02-application-development/software-testing/software-testing-and-quality-engineering.md) — 融合 RIPR 模型、四类数学结构与覆盖准则（ECP/BVA/Pairwise/域分析/CFG/CACC-MC/DC/变异测试）、测试预言与蜕变测试、五大测试替身、左移/右移测试、SEARCH 自动化、Bug Bar、Flaky 治理、契约测试、混沌工程、ISO/IEC 25010:2023 与 LLM 评测/红队测试
 
 ### 工具链与调试器
 
