@@ -74,13 +74,13 @@ flowchart TB
     DAP --> DBG
     GDB --> PR
     SERVE --> RPC
+    SERVE --> PR
+    CLI --> ZEPHYR
     DBG --> PR
     PR --> TGT
-    TGT --> YAML
-    PR --> ESP
-    PR --> LINUX
-    PR --> ZEPHYR
-    RPC --> PR
+    YAML -.构建期 bincode.-> PR
+    ESP --> PR
+    LINUX --> PR
 ```
 
 按职责可以把 workspace 成员分成几组：
@@ -312,7 +312,7 @@ flowchart TB
 
 这个分层的关键点是：**硬件差异被尽量压到下面两层**。上层看到的不是“这是 ST-Link 还是 J-Link”，也不是“这是 Cortex-M 还是 RISC-V”，而是 `Session` 和 `Core`。只有需要厂商特殊行为时，才会通过调试序列、目标描述或插件下沉。
 
-需要强调的是，**RPC 并不是一个可选的附加功能，而是前端的主要边界**。`probe-rs` CLI 在本地也会启动一个进程内 RPC server，然后把自己当成 RPC 客户端；DAP server 和 GDB server 同样通过 RPC 访问目标。这样本地和远程走的是同一套命令实现，而不是两套逻辑。例外是 `trace`、`itm`、`benchmark`、`profile`、`complete` 等少数命令，它们仍直接使用本地的 `Registry`/`Lister`，因此不支持远程模式。
+需要强调的是，**RPC 并不是一个可选的附加功能，而是前端的主要边界**。`probe-rs` CLI 在本地也会启动一个进程内 RPC server（由 `ProbeBroker` 统一管理探针配置与独占租约），然后把自己当成 RPC 客户端；DAP server 和 GDB server 同样通过 RPC 访问目标。这样本地和远程走的是同一套命令实现，而不是两套逻辑。例外是 `trace`、`itm`、`benchmark`、`profile`、`complete`、`mi meta` 等命令，它们仍直接使用本地的 `Registry`/`Lister`，不支持远程模式；此外，`probe-rs gdb` 虽然内部也经进程内 RPC 的 `SessionInterface` 访问会话，但 `Subcommand::is_remote_cmd()` 并未放行 `Gdb`，因此在命令行传 `--host` 远程运行 `gdb` 会被拒绝。
 
 #### 2.2 五个核心抽象
 
@@ -397,7 +397,7 @@ pub trait MemoryInterface<ERR = Error> {
 它有两个重要设计：
 
 - **错误类型泛型化**：核心库用 `probe_rs::Error`，但底层实现可以用更具体的错误类型；
-- **批量操作**：除了单字读写，还提供 `read`/`write` 以及批量 `Operation`，让探针可以把多次访问合并成一次传输。
+- **批量操作**：除了单字读写，还提供 `read`/`write` 以及批量 `execute_memory_operations`（`Operation`）。其语义兼顾两类优化：在没有后台内存访问的架构（如 Xtensa）上，可将多次读写收敛到一次 halt/resume 内完成；在 ARM ADIv5（`ADIMemoryInterface`）上，则进一步把多条访问压缩进更少的探针往返事务中。
 
 `Core` 和 `MemoryAccessPort` 都实现这个 trait。`MemoryAccessPort` 的价值在于：某些操作（例如 RTT）只需要访问内存，不需要“某个内核”的完整语义；通过 memory port 可以绕开内核，直接走 AP（目前主要面向 ARM）。
 
@@ -426,7 +426,7 @@ pub struct Target {
 | 选择方式 | 行为 |
 | --- | --- |
 | `Unspecified(name)` | 按名字在 `Registry` 中精确/模糊匹配 |
-| `Specified(Target)` | 直接使用调用方提供的 `Target` |
+| `Specified(Box<Target>)` | 直接使用调用方提供的 `Target` |
 | `Auto` | 先 attach 到未知目标，再通过厂商检测逻辑自动识别 |
 
 `Registry::from_builtin_families()` 会把构建期内嵌的目标加载进来，并附加通用目标；插件还可以通过 `add_builtin_target` 追加目标。
@@ -467,7 +467,7 @@ sequenceDiagram
 1. **发现探针**：`Lister` 遍历全局 `ProbeFactory`，列出/打开 `Probe`。
 2. **解析目标**：`TargetSelector` 交给 `Registry`，得到 `Target`；`Auto` 模式会先 `attach_to_unspecified()`，再由 `vendor::auto_determine_target` 识别芯片。
 3. **创建会话**：`Session::new()` 根据 `target.uses_arm_debug_interface()` 选择两条路径之一：
-   - **ARM DAP 路径**：初始化 DP/AP，执行调试序列的解锁/复位，建立 `ArmDebugInterface`；如果是 RP235x 这类“ARM DAP + RISC-V 核通过 mem-AP 访问”的目标，会构造 `ArmWithRiscv` 混合接口。
+   - **ARM DAP 路径**：初始化 DP/AP，执行调试序列的解锁/复位，建立 `ArmDebugInterface`；当 `target.uses_arm_debug_interface()`（检查默认核的 `memory_ap().is_some()`）命中 RP235x 这类“ARM DAP + RISC-V 核通过 mem-AP 访问”的目标时，会借助 `MemApDtm` 构造 `ArmWithRiscv` 混合接口。
    - **JTAG 路径**：扫描 JTAG 链，按 TAP 选择 RISC-V 或 Xtensa 接口。
 4. **内核级 attach**：`Session::core(index)` 调用 `ArchitectureInterface::attach()`，再由 `CombinedCoreState` 分派到 `attach_arm`/`attach_riscv`/`attach_xtensa`，最终构造具体的 `Core` 视图。
 5. **状态保留**：每个内核的通用状态和架构特定状态都留在 `Session.cores` 里；`Core` 只是临时借用。
@@ -541,14 +541,14 @@ flowchart LR
 | --- | --- |
 | **`probe-rs run` / `attach`** | CLI → `RpcClient` → 本地/远程 RPC server → `attach`/`flash`/`monitor` 等 handler → `Session` |
 | **VSCode DAP** | DAP JSON → `DebugAdapter` → `RpcBackend` → `RpcClient` → RPC server → `Session`；DWARF 栈展开在 server 侧完成 |
-| **GDB** | GDB remote 协议 → gdbstub → `SessionInterface` → `RpcClient` → RPC server → `Session` |
+| **GDB** | GDB remote 协议 → gdbstub → `SessionInterface` → `RpcClient` → 进程内 RPC server → `Session`（目前仅本地，不放行 `--host`） |
 
 关键设计：
 
-- **本地也走 RPC**：`run_app` 在本地创建一个进程内 RPC server，用内存通道连接 `RpcClient`；远程则连接 `probe-rs serve`。这样 CLI/DAP/GDB 的命令实现不需要区分本地/远程。
+- **本地也走 RPC**：`run_app` 在本地创建一个进程内 RPC server（配合 `ProbeBroker` 协调独占访问），用内存通道连接 `RpcClient`；远程则连接 `probe-rs serve`。这样 CLI/DAP/GDB 的命令实现不需要区分本地/远程。
 - **DAP 前端很薄**：`probe-rs-debug` 的 DWARF 解析、栈展开、变量求值在 RPC server 侧执行，DAP 只负责协议编解码和展示。这样远程调试不需要把 ELF/DWARF 送到客户端。
 - **RTT/半主机也是 RPC 事件**：RTT 数据通过 `RttEvent` topic 推送，半主机通过 `SemihostingEvent` 推送；DAP 再把它们转成自定义事件（RTT 窗口、控制台输出）。
-- **例外**：`trace`、`itm`、`benchmark`、`profile`、`complete` 不走 RPC，而是直接在本地使用 `Registry`/`Lister`。这些命令要么依赖本地时序，要么不适合远程语义。
+- **例外**：`trace`、`itm`、`benchmark`、`profile`、`complete`、`mi meta` 不走 RPC，而是直接在本地使用 `Registry`/`Lister`；`gdb` 虽经进程内 RPC，但 `is_remote_cmd()` 暂不支持 `--host` 远程模式。
 
 `monitor` 循环是 run/attach 的核心：它启动 RTT poller、串口转发和半主机处理器，在 `RunLoop` 里等待 halt/退出/取消，再把事件发给前端。这样“运行目标 + 收集输出 + 处理半主机”被统一在一个循环里，而不是三个独立线程各做各的。
 
@@ -569,6 +569,7 @@ flowchart LR
     RPC[probe-rs-rpc]
     RPCC[probe-rs-rpc-client]
     SMOKE[smoke-tester]
+    SMOKEM[smoke-tester-macros]
     TG[target-gen]
     XT[xtask]
 
@@ -587,12 +588,13 @@ flowchart LR
     RPCC --> RPC
     SMOKE --> CORE
     SMOKE --> ESP
+    SMOKE --> SMOKEM
     TG --> CORE
     TG --> ESP
     TG --> TGT
 ```
 
-对应的职责与依赖：
+对应的职责与依赖（14 个 workspace 成员，包名中 `smoke-tester` 对应 `smoke_tester`、`smoke-tester-macros` 对应 `smoke_tester_macros`）：
 
 | crate | 依赖方向 | 职责 |
 | --- | --- | --- |
@@ -606,7 +608,8 @@ flowchart LR
 | `probe-rs-mi` | 独立 | 机器接口 schema |
 | `probe-rs-rpc` | 独立 | RPC 线协议、transport |
 | `probe-rs-rpc-client` | → `probe-rs-rpc` | RPC 客户端、schema 校验、SSH/上传缓存 |
-| `smoke-tester` | → 核心、espressif | 硬件在环测试 |
+| `smoke-tester` (`smoke_tester`) | → 核心、espressif、`smoke_tester_macros` | 硬件在环测试 |
+| `smoke-tester-macros` (`smoke_tester_macros`) | 独立（proc-macro） | `#[test(core\|session)]` 过程宏，向 `linkme` 切片注册测试 |
 | `target-gen` | → 核心、espressif、target | CMSIS-Pack → YAML |
 | `xtask` | 独立 | 发布、changelog、DAP schema 生成 |
 
@@ -640,6 +643,8 @@ default = [
 | `coredump` | 启用 core dump 解析/生成 | 不能用 `CoreDump` 相关 API |
 | `test` | 启用 fake probe 等测试辅助 | 集成测试不能使用 `FakeProbe` |
 | `flate2` | 单独启用 `flate2` 依赖（`builtin-formats` 已包含） | 一般不需要单独开启 |
+| `object`（可选依赖特性） | 启用 `probe_rs::meta` 模块读取 ELF `.probe-rs.*` 元数据（`builtin-formats` 已包含） | 无法解析 ELF 嵌入元数据 |
+| `hexdump`（可选依赖特性） | 启用 `hexdump` 辅助输出 | 仅影响相关可选依赖能力 |
 
 `probe-rs-tools` 的 feature 更少：
 
@@ -772,32 +777,33 @@ flowchart LR
 
 ##### 3.1.1 能力矩阵
 
-下表按代码中实际实现的 trait/方法整理；备注中注明“经 ARM 接口”的，表示 SWO 通过 ARM 调试接口实现，而不是探针级 `SwoAccess`。
+下表按代码中实际实现的 trait/方法整理：
 
 | 驱动 | 传输 | 协议 | ARM | RISC-V | Xtensa | 备注 |
 | --- | --- | --- | --- | --- | --- | --- |
-| **CMSIS-DAP** | USB HID（v1）/ USB bulk（v2）/ TCP | SWD、JTAG | ✓ | ✓ | ✓ | SWO、SWJ pins、扫描链；v1 需 `cmsisdap_v1` feature |
-| **ST-Link** | USB | SWD、JTAG | ✓ | — | — | SWO、目标电压 |
-| **J-Link** | USB | SWD、JTAG、cJTAG | ✓ | ✓ | ✓ | SWO、目标电压；cJTAG（Long/Short）取决于型号/固件 |
-| **Black Magic** | USB | SWD、JTAG | ✓ | ✓ | ✓ | SWO（经 ARM 接口）、目标电压 |
-| **FTDI** | USB | JTAG | ✓ | ✓ | ✓ | UART 目标串口、bitbang、MPSSE |
-| **CH347** | USB | SWD、JTAG | ✓ | ✓（仅 JTAG） | ✓（仅 JTAG） | AP pipeline、批量传输 |
-| **Glasgow** | USB | SWD | ✓ | — | — | FPGA/bitbang，SWD only |
-| **WCH-Link** | USB | JTAG | — | ✓ | — | RISC-V 专用 |
-| **XDS110** | USB | SWD、JTAG、cJTAG | ✓ | ✓ | ✓ | cJTAG（OScan1，Long；Short 拒绝） |
-| **XVC** | TCP | JTAG | ✓ | ✓ | ✓ | 无复位线、不可枚举 |
-| **TI ICDI** | USB | JTAG | ✓ | — | — | SWO（经 ARM 接口） |
-| **SiFli UART** | 串口 | SWD（SiFli 专用帧） | ✓ | — | — | 仅 SiFli 芯片 |
-| **ESP USB-JTAG**（插件） | USB | JTAG | — | ✓ | ✓ | 目标串口、无复位线 |
-| **Linux gpiod**（插件） | GPIO 字符设备 | SWD | ✓ | — | — | bitbang、可选 SRST |
-| **Linux spidev**（插件） | SPI | SWD | ✓ | — | — | SWD over SPI、无复位 |
+| **CMSIS-DAP** | USB HID（v1）/ USB bulk（v2）/ TCP | SWD、JTAG | ✓ | ✓ | ✓ | **SWO**、SWJ pins、扫描链、AP pipeline；v1 需 `cmsisdap_v1` feature；TCP 用 8B `DAP\0` 帧头 |
+| **ST-Link** | USB bulk | SWD、JTAG | ✓ | — | — | **SWO**、目标电压；固件高层 ARM/内存命令 |
+| **J-Link** | USB bulk | SWD、JTAG、cJTAG | ✓ | ✓ | ✓ | **SWO**、目标电压；cJTAG（Long/Short）取决于型号/固件 |
+| **Black Magic** | USB CDC-ACM 串口 / TCP | SWD、JTAG | ✓ | ✓ | ✓ | 目标电压；V0–V4 远程协议；`target_reset` 与 SWO 均未实现 |
+| **FTDI** | USB（MPSSE） | JTAG | ✓ | ✓ | ✓ | UART 目标串口与 UART 复位、MPSSE |
+| **CH347** | USB bulk | SWD、JTAG | ✓ | ✓（仅 JTAG） | ✓（仅 JTAG） | `handles_wait`、`handles_ap_pipeline`、可配置 `reset_pin` |
+| **Glasgow** | USB / TCP / Unix socket | SWD | ✓ | — | — | 原生 `SwdProbe`（COBS 帧 FPGA applet，`handles_wait=true`）、无复位、不可枚举 |
+| **WCH-Link** | USB bulk | JTAG（名义） | — | ✓ | — | RISC-V（WCH）专用；`reset_line_connected=true` 时切换 RST 引脚复位 |
+| **XDS110** | USB bulk | SWD、JTAG、cJTAG | ✓ | ✓ | ✓ | 原生 `SwdProbe`；cJTAG（OScan1 Long；Short 在 `attach` 时拒绝） |
+| **XVC** | TCP | JTAG | ✓ | ✓ | ✓ | 无复位线、不可枚举；默认端口 2542 |
+| **TI ICDI** | USB | JTAG | ✓ | — | — | TI Stellaris/Tiva ICDI；SWO 未实现 |
+| **SiFli UART** | USB-UART 串口 | SWD（名义；实为 UART `0x7E 0x79` 内存帧） | ✓ | — | — | 仅 SiFli 芯片；SWO 未实现 |
+| **ESP USB-JTAG**（插件） | USB | JTAG | — | ✓ | ✓ | 目标串口（PID `0x1001`）、无外部复位线（仅 `assert`/`deassert` 内部复位） |
+| **Linux gpiod**（插件） | GPIO 字符设备 | SWD | ✓ | — | — | `BitbangSwd`、可选 SRST、不可枚举 |
+| **Linux spidev**（插件） | SPI | SWD | ✓ | — | — | 原生 `SwdProbe`（SWD over SPI）、无复位、仅枚举 `/dev/spidev_swd*` |
 
 几个容易误解的点：
 
-- **“支持 JTAG”不等于“支持 cJTAG”**。cJTAG 只在 J-Link 和 XDS110 上实现；J-Link 支持 Long/Short（取决于型号/固件），XDS110 只支持 Long。CMSIS-DAP、ST-Link、Black Magic、FTDI、CH347、XVC、WCH-Link、TI ICDI 都会在 `select_protocol(CJtag)` 时返回 `UnsupportedProtocol`。
-- **“支持 RISC-V”不一定支持 SWD**。WCH-Link 只走 JTAG；CH347 的 RISC-V/Xtensa 也只在 JTAG 模式下可用。
-- **FTDI 只接受 JTAG**（`select_protocol` 明确拒绝其它协议）；虽然它也实现了 `BitbangSwd`，但 SWD 不是当前主路径。
-- **SWO 有两种接入方式**：CMSIS-DAP、ST-Link、J-Link 在探针级实现 `SwoAccess`；Black Magic、TI ICDI、SiFli 则在 ARM 调试接口上实现，矩阵备注里已注明“经 ARM 接口”。
+- **“支持 JTAG”不等于“支持 cJTAG”**。cJTAG 只在 J-Link 和 XDS110 上实现；J-Link 支持 Long/Short（取决于型号/固件），XDS110 在 `select_protocol` 阶段放行所有 `WireProtocol`，但在 `attach()` → `cjtag_attach()` 阶段拒绝 `Short` 仅支持 `Long`。CMSIS-DAP、ST-Link、Black Magic、FTDI、CH347、XVC、WCH-Link、TI ICDI 都会在 `select_protocol(CJtag)` 时直接返回 `UnsupportedProtocol`。
+- **“支持 RISC-V”不一定支持 SWD**。WCH-Link 只走私有协议（名义 JTAG）；CH347 的 RISC-V/Xtensa 也只在 JTAG 模式下可用；J-Link 的 RISC-V/Xtensa 同样依赖 JTAG 能力。
+- **FTDI 与 XVC 仅用于 JTAG，其 `BitbangSwd` 只是输出-only 的 SWJ 切换辅助**：`FtdiProbe` 和 `XvcProbe` 实现 `BitbangSwd::swd_io` 时仅调用 `swd::output_levels(swdio)?` 在 TMS 上发送 SWD→JTAG（`0xE73C`）等输出序列，遇到任何 `IoSequenceItem::Input` 都会直接返回 `CommandNotSupportedByProbe("SWD transfer")`。
+- **实际实现 SWO 的驱动只有 CMSIS-DAP、ST-Link、J-Link 三个**：Black Magic（`BlackMagicProbeArmDebug`）、TI ICDI（`IcdiArmDebug`）、SiFli UART（`SifliUartArmDebug`）之所以出现 `SwoAccess` 实现，是因为 `ArmDebugInterface` 以 `SwoAccess` 为 supertrait，三者的 `enable_swo`/`disable_swo`/`read_swo_timeout` 实际均返回 `Err(ArmError::NotImplemented("swo not implemented"))`。
+- **驱动下转型与复位线保护**：`Probe::driver_mut()` / `Session::driver_mut()` 允许按具体驱动类型向下转型（`DriverConfig::apply()` 正是通过它写入 FTDI/CH347 专属配置，而无需污染 `DebugProbe` 公共 trait）；`ResetLine` 封装统一了 `reset_line_connected` 的拦截语义（未连接复位线时阻止拉低 nRESET，同时保留释放与读取）。
 
 ##### 3.1.2 能力协商
 
@@ -905,7 +911,7 @@ pub enum JtagOp {
 cJTAG 是 IEEE 1149.7 的两线 JTAG（TMSC/TCKC），对目标来说仍然是 JTAG，只是探针负责把 JTAG 操作翻译成 OScan1 序列。
 
 - **J-Link**：`probe-rs/src/probe/jlink/cjtag.rs` 实现 `CJtag`，通过 `CJtagConfig` 命令配置；根据 `CjtagActivation` 选择 Long 或 Short 的 OAC/CP 序列。
-- **XDS110**：`probe-rs/src/probe/xds110/cjtag.rs` 实现 OScan1 Long 激活；Short 会返回 `UnsupportedProtocol`。
+- **XDS110**：`probe-rs/src/probe/xds110/cjtag.rs` 实现 OScan1 Long 激活；`select_protocol` 先接受 `WireProtocol`，真正进入 `attach()` → `cjtag_attach()` 时若为 `Short` 则返回 `UnsupportedProtocol`。
 
 其它探针会在 `select_protocol` 直接拒绝 cJTAG。cJTAG 的复杂点在“激活序列”和“探针固件支持”，不在上层协议；所以它被完全关在驱动内部。
 
@@ -933,7 +939,9 @@ probe-rs 的性能关键不是“某个探针特别快”，而是**把多次小
 - 读操作返回 `Handle<T>`，而不是立刻读值；
 - 批量执行后，用 `Results` 把结果按 `Handle` 取回；
 - 执行失败时，`BatchExecutionError` 保留“失败前已经成功的结果”和失败操作的下标；
-- `consume`/`rewind` 支持部分重试：WAIT 之后跳过已成功的操作，或回退重新执行。
+- `consume`/`rewind` 支持部分重试：WAIT 之后跳过已成功的操作，或回退重新执行；
+- **零开销跳过丢弃捕获（`HandleBlock`）**：`queue.rs` 用线程局部的 1024 槽 `AtomicBool` 块追踪被 `Drop` 掉的 `Handle<T>`，驱动只需用缓存局部的 `id.should_capture()` 判断即可跳过无需回传的 TDO/SWD 捕获。
+- **旧版兼容别名**：历史上的 `Queue`、`ErasedQueue`、`DeferredResultIndex`、`DeferredResultSet` 仍作为 `#[deprecated]` 类型别名保留，分别指向 `Batch<JtagCommand, E>`、`ErasedBatch<JtagCommand>`、`Handle<CommandResult>`、`Results`。
 
 对上层来说，代码仍然像“读一个值、写一个值”，但实际 USB/JTAG 往返次数大幅减少。
 
@@ -963,13 +971,14 @@ JTAG 的性能杠杆主要是：
 
 | 探针 | 加速点 |
 | --- | --- |
-| CMSIS-DAP v2 | USB bulk、可配置 packet size/count，支持批量传输 |
+| CMSIS-DAP v2 | USB bulk、可配置 packet size/count，支持流水线批量传输；对存在固件丢包的探针，`loses_pipelined_replies` 会自动降级 `packet_count = 1`；TCP 模式采用 OpenOCD 兼容的 8 字节 `DAP\0` 帧头 |
 | CMSIS-DAP v1 | HID 报文较小，通常比 v2 慢 |
-| J-Link | 固件原生批量、较高速率、cJTAG 支持 |
-| CH347 | `handles_ap_pipeline`、高速 USB 批量 |
+| J-Link | 实现 `BitbangSwd`/`BitbangJtag`，经 blanket impl 将比特流打包进 J-Link USB bulk `swd_io`/`jtag_io` 命令，配合较高速率与 cJTAG 支持 |
+| CH347 | 原生 `SwdProbe`（`handles_wait`、`handles_ap_pipeline`）、高速 USB 批量 |
+| Glasgow | 原生 `SwdProbe`（COBS 帧 FPGA applet、`handles_wait`） |
 | FTDI | MPSSE 硬件 SPI/JTAG 时序 |
 | XVC | 受网络 RTT 影响，适合远程/FPGA 场景 |
-| Linux gpiod/spidev | 受内核调度和总线速率限制，适合低成本/无探针场景 |
+| Linux gpiod/spidev | gpiod 逐位 bitbang、spidev 走原生 `SwdProbe` SPI 批量，受内核调度和总线速率限制，适合低成本/无探针场景 |
 
 实际吞吐取决于探针、USB 拓扑、SWD/JTAG 时钟、目标等待状态和访问模式。probe-rs 提供 `probe-rs benchmark` 用于测量，而不是给出固定数字。
 
@@ -986,7 +995,7 @@ JTAG 的性能杠杆主要是：
 | `VID:PID:SERIAL` | 指定序列号 |
 | `VID:PID-INTERFACE:SERIAL` | 同时指定接口和序列号 |
 | `usb://...` | 显式 USB scheme |
-| `tcp://DRIVER@ADDRESS` | 按驱动名 + TCP 地址选择 |
+| `tcp://DRIVER@ADDRESS` | 协议层已解析的 TCP 选择器（见下文现状说明） |
 | `0:0:...` | 合成探针（Linux GPIO/SPI、CMSIS-DAP TCP、XVC） |
 
 常见例子：
@@ -1002,7 +1011,7 @@ probe-rs info --probe 0:0:gpiochip1,swclk=26,swdio=25,srst=38
 probe-rs info --probe 0:0:/dev/spidev0.0
 ```
 
-CMSIS-DAP TCP 使用占位 VID/PID `0000:0001`，地址放在“序列号”部分；XVC 使用 `0000:0000`，默认端口 2542；CMSIS-DAP TCP 默认端口 4441。两者都无法像 USB 设备那样自动枚举，必须显式选择。
+CMSIS-DAP TCP 使用占位 VID/PID `0000:0001`，地址放在“序列号”部分；XVC 使用 `0000:0000`，默认端口 2542；CMSIS-DAP TCP 默认端口 4441。两者都无法像 USB 设备那样自动枚举，必须显式选择。需要注意的是，`DebugProbeSelector::Tcp(TcpAddress)` 与 `ProbeTransport::Tcp` 已在 `selector.rs`、`probe.rs` 和 RPC 协议层完成解析与透传，但目前**尚无任何内置或插件驱动消费 `DebugProbeSelector::Tcp`**——CMSIS-DAP TCP 和 XVC 仍通过 `DebugProbeSelector::Usb` 匹配上述占位 VID:PID，因此现阶段应继续使用 `0000:0001:...` / `0000:0000:...` 形式。
 
 ##### 3.4.2 Lister 与 USB 拓扑
 
@@ -1093,7 +1102,7 @@ pub trait TargetSerial: Send + Sync + fmt::Debug {
 
 ##### 3.5.4 为什么做成插件
 
-- **依赖隔离**：`gpiocdev`、`spidev`、`espflash` 只在对应平台/厂商 crate 里，不污染核心库；
+- **依赖隔离**：`gpiocdev`、`spidev` 只留在 `probe-rs-linux`，`espflash` 也仅出现在 `probe-rs-espressif`（及 `probe-rs-tools`），不污染 `probe-rs` 核心库；
 - **条件编译**：Linux 插件只在 Linux 上注册；
 - **可裁剪**：不用 ESP/Linux 的用户不会链接这些代码；
 - **统一抽象**：插件探针和内置探针走同一套 `DebugProbe`/`ProbeFactory`，上层不需要特判。
@@ -1134,18 +1143,19 @@ DP 是 ARM 调试访问的入口。probe-rs 用三个层次来描述它：
 
 | 层次 | 类型 | 职责 |
 | --- | --- | --- |
-| **原始访问** | `DapAccess` | `read_raw_dp_register` / `write_raw_dp_register`，负责 bank 切换和 AP 选择 |
-| **类型化访问** | `DpAccess` + `DpRegister` | 把寄存器定义成带 `VERSION`/`ADDRESS`/`NAME` 的类型，读写自动校验 |
-| **寄存器类型** | `DPIDR`、`DPIDR1`、`CTRL/STAT`、`SELECT`、`ABORT`、`TARGETID`、`DLPIDR`、`TARGETSEL` | 提供位字段的强类型访问 |
+| **原始访问** | `DapAccess` | `read_raw_dp_register` / `write_raw_dp_register` 与批量 `access_raw_ap_registers`，负责 bank 切换和 AP 选择 |
+| **类型化访问** | `DpAccess` + `DpRegister` | 把寄存器定义成带 `VERSION`/`ADDRESS`/`NAME` 元数据的强类型包装（注：当前 `DpAccess` blanket impl 并不在读写时自动校验 `R::VERSION`） |
+| **寄存器类型** | `DPIDR`、`DPIDR1`、`Ctrl`（CTRL/STAT）、`SelectV1`/`SelectV3`/`Select1`、`Abort`、`TARGETID`、`DLPIDR`、`BASEPTR0`/`BASEPTR1`、`RdBuff` | 提供位字段的强类型访问 |
 
-DP 地址有 `Default`（单 DP）和 `Multidrop(u32)`（SWDv2/ADIv6 的 `TARGETSEL`）两种。`DebugPortVersion` 区分：
+DP 地址有 `Default`（单 DP）和 `Multidrop(u32)`（SWDv2 / DPv2 的 multidrop `TARGETSEL`）两种。需要注意的是，`dp/mod.rs` 中**没有 `TARGETSEL` 的 `DpRegister` 结构体**——因为 `TARGETSEL` 写操作不返回 ACK，probe-rs 在 `arm/sequences.rs` 中直接通过 `swj_sequence` 按位发送。`DebugPortVersion` 共 5 个变体：
 
 | 版本 | 对应 | 说明 |
 | --- | --- | --- |
 | `DPv0` | 极少见 | 无 DPIDR |
 | `DPv1` | 大多数 Cortex-M | 经典 ADIv5 |
-| `DPv2` | 极罕见（RP2040） | ADIv5 变体 |
-| `DPv3` | ADIv6 设备 | 引入 DPIDR1、TARGETSEL、banked DP 寄存器 |
+| `DPv2` | RP2040 等 | ADIv5.2 / SWDv2，引入 multidrop `TARGETSEL`、`TARGETID`、`DLPIDR` |
+| `DPv3` | ADIv6 设备 | 引入 `DPIDR1`、`SelectV3`/`Select1`、`BASEPTR0`/`BASEPTR1`、`Ctrl::errmode` 与更宽的 banked DP 寄存器 |
+| `Unsupported(u8)` | 未知/不支持版本 | 显式保留原始版本号以便诊断报错 |
 
 `CTRL/STAT` 是最关键的 DP 寄存器：`CDBGPWRUPREQ`/`CDBGPWRUPACK`（调试域上电）、`CDBGRSTREQ`/`CDBGRSTACK`（调试域复位）、`TRNCNT`/`MASKLANE`（pushed 操作）等。`SELECT` 负责 bank 切换和 AP 选择；`ABORT` 清除 sticky 错误。
 
@@ -1170,9 +1180,10 @@ AP 地址分两个版本：
 `MemoryAp` 是最常用的 AP，核心寄存器是：
 
 - `CSW`：控制传输（Size、AddrInc、DeviceEn）；
-- `TAR`：目标地址（v2 另有 `TAR2`）；
+- `TAR`：目标地址（64 位地址扩展配有 `TAR2`）；
 - `DRW`：数据读写窗口；
-- v2 还有 `BASE`/`BASE2`、`CFG`、`IDR`、`MBT`、`BD0–BD3`。
+- 另有 `BASE`/`BASE2`、`CFG`、`IDR`、`MBT`、`BD0–BD3` 等标准 MEM-AP 寄存器：APv1 与 APv2 均使用这套定义，差异在于寻址方式（`ap/registers.rs` 中统一编码为 `0xD00 | address_v1`，APv1 取低 8 位偏移，APv2 使用完整的 `0xD00` 内存映射偏移）。
+- 对于 ADIv6，还提供 `RootMemoryInterface`（`ap/v2/root_memory_interface.rs`），通过 `BASEPTR0`/`BASEPTR1` 和 `ApV2Address::root()` 访问 DP 根空间中的顶层 ROM table。
 
 `MemoryAp` 按 AMBA 总线细分为多个变体（`AmbaAhb3`、`AmbaAhb5`、`AmbaAhb5Hprot`、`AmbaApb2Apb3`、`AmbaApb4Apb5`、`AmbaAxi3Axi4`、`AmbaAxi5`），因为不同总线的 CSW 数据宽度位（`DataSizeSetup`）和错误行为不同。块读写由 `read_ap_register_repeated` / `write_ap_register_repeated` 完成，底层落到 SWD 的 AP block 流水线或 JTAG 的 block 传输。
 
@@ -1183,15 +1194,18 @@ AP 地址分两个版本：
 ```rust
 pub trait ArmDebugInterface: DapAccess + SwdSequence + SwoAccess + Send {
     fn access_ports(&mut self, dp) -> Result<BTreeSet<FullyQualifiedApAddress>, ArmError>;
-    fn memory_interface(&mut self, ap) -> Result<Box<dyn ArmMemoryInterface>, ArmError>;
+    fn memory_interface(&mut self, ap) -> Result<Box<dyn ArmMemoryInterface + '_>, ArmError>;
     fn select_debug_port(&mut self, dp) -> Result<(), ArmError>;
     // ...
 }
 ```
 
-`ArmCommunicationInterface` 是通用实现：SWD 走 `SwdPort`，JTAG 走 `jtag/dap` 的寄存器读写函数。很多探针不直接实现 `ArmDebugInterface`，而是实现 `SwdProbe` 或 `JtagChainAccess`，由 `Probe::try_into_arm_debug_interface` 用 `ArmCommunicationInterface` 包一层。这让“新探针只要支持 SWD/JTAG 批量，就能先跑通 ARM”。
+`ArmCommunicationInterface` 是通用实现，内部通过 `DapTransport`（`SwdTransport` / `JtagTransport`）和 `DebugPortWire` 屏蔽底层传输差异：SWD 走 `SwdPort`，JTAG 走 `JtagChain` 上的 DAP 扫描。很多探针不直接实现 `ArmDebugInterface`，而是实现 `SwdProbe` 或 `JtagChainAccess`，由 `Probe::try_into_arm_debug_interface` 用 `ArmCommunicationInterface` 包一层。这让“新探针只要支持 SWD/JTAG 批量，就能先跑通 ARM”。
 
-`ArmMemoryInterface` 是内存侧抽象，`ADIMemoryInterface` 是它的标准实现，负责 CSW/TAR/DRW 的维护、地址对齐和块访问。
+`ArmMemoryInterface` 是内存侧抽象，`ADIMemoryInterface` 是它的标准实现，负责 CSW/TAR/DRW 的维护、地址对齐和块访问，并包含两项重要性能设计：
+
+- **批量 AP/内存操作**：`DapAccess::access_raw_ap_registers`、`ApBatch::access_ap` 与 `ArmMemoryInterface::execute_operations` 可把有依赖的 TAR/CSW/DRW 序列打包成极少的探针往返；
+- **`MemoryAp` 状态缓存与 epoch 失效**：`take_memory_ap` / `store_memory_ap` / `memory_ap_epoch` 缓存已读取的 `IDR`/`CSW` 状态并在 DP 切换或复位时按 epoch 失效，避免每次 `memory_interface()` 都重复读寄存器。
 
 ##### 4.1.4 CoreSight ROM table 与组件
 
@@ -1224,7 +1238,7 @@ Memory-AP 的基地址通常指向 CoreSight 系统。probe-rs 递归解析 ROM 
 
 Cortex-M 系列共享 `cortex_m.rs` 的公共逻辑（DHCSR 状态机、DEMCR 调试使能、VTOR 向量表、断点/观察点）；A/R 系列用 `armv7ar.rs`/`armv8a.rs` 里的调试寄存器（DBGDSCR、DBGVCR、EDECR 等）。
 
-`Core::create_state` 把 `CoreType` 转成 `SpecificCoreState`（`CortexMState` 或 `CortexARState`），`CombinedCoreState::attach_arm` 再按它构造具体的 `CoreInterface` 实现。上层只看到 `Core`，不知道下面是 M0 还是 A76。
+`Core::create_state` 返回 `CombinedCoreState`，内部调用 `SpecificCoreState::from_core_type` 覆盖全部 10 种 `CoreType`（其中 `Armv7em` 与 `Armv7m` 共用 `CortexMState`，此外还包括 `RiscvCoreState` 与 `XtensaCoreState`）；`CombinedCoreState::attach_arm` 再按它构造具体的 `CoreInterface` 实现。上层只看到 `Core`，不知道下面是 M0 还是 A76。
 
 #### 4.2 RISC-V：DTM、Debug Module、CSR
 
@@ -1258,7 +1272,7 @@ pub trait DtmAccess {
 }
 ```
 
-三种 DTM 实现覆盖三种物理形态：
+四种 DTM 实现覆盖四种物理形态：
 
 | DTM | 传输 | 典型场景 |
 | --- | --- | --- |
@@ -1273,15 +1287,16 @@ pub trait DtmAccess {
 
 `RiscvCommunicationInterface` 直接操作 Debug Module 的寄存器（`dmcontrol`、`dmstatus`、`abstractcs`、`data`、`progbuf`）。它支持：
 
-- **抽象命令**：通过 progbuf 执行寄存器读写和内存访问；错误用 `AbstractCommandErrorKind` 区分（Busy、NotSupported、Exception、HaltResume、Bus、Other）。
-- **System Bus Access（SBA）**：直接经系统总线读写内存，绕过 progbuf；目标描述可以按区域覆盖内存访问方式。
+- **三种内存访问路径（`MemoryAccessMethod`）**：区分 `ProgramBuffer`、`SystemBus`（SBA）与 `AbstractCommand`。当 `progbufsize != 0` 时默认优先用 `ProgramBuffer`，不支持时回退或由目标按地址区域覆盖为 `SystemBus`/`AbstractCommand`；寄存器/CSR 访问则优先尝试抽象命令（`AccessRegister`），失败时再回退到 `progbuf`。抽象命令错误由 `AbstractCommandErrorKind` 区分（Busy、NotSupported、Exception、HaltResume、Bus、Other）。
+- **`progbuf` 缓存与强制机器模式**：`progbuf_cache` 缓存已写入的 `progbuf` 指令片段，避免重复下发相同序列；`force_machine_mode_progbuf` 用于处理 SiFive FU740 等需要强制 M-mode 执行 `progbuf` 的目标。
+- **Cache 一致性（`CacheSync`）**：对于 DM 系统总线主控与核 Cache 不一致的目标，`CacheSync` trait 在 SBA 读前执行写回（writeback）、在 SBA 写后执行失效（invalidate）。
 - **triggers**：硬件断点用 mcontrol/mcontrol6（`tdata1`/`tdata2`）；RV32 和 RV64 的 trigger type 位位置不同，`XlenMode` 负责打包/解包。
-- **hart 与 XLEN**：`select_hart` 选择 hart；`Xlen32`/`Xlen64` 标记类型统一了 XLEN 相关差异（寄存器宽度、寄存器文件、断点地址校验）。
+- **hart 与动态 ISA/XLEN 探测**：`select_hart` 选择 hart；`HartIsa::from_misa` 可动态识别 XLEN 与扩展（RV32E、FPU、C）；`Xlen32`/`Xlen64` 标记类型统一了 XLEN 相关差异（寄存器宽度、寄存器文件、断点地址校验）。
 - **CSR 与寄存器文件**：`registers.rs`/`registers64.rs` 定义 GPR、CSR，RV32E 和带 FPU 的寄存器文件分别处理。
 
 RISC-V 调试规范有 0.13 和 1.0 两个版本，接口代码同时兼容，`RiscvError` 里保留了对不支持 DTM/DM 版本、CSR 地址、progbuf 大小等的错误区分。
 
-#### 4.3 Xtensa：XDM、寄存器、指令解码
+#### 4.3 Xtensa：XDM、寄存器与指令编码
 
 Xtensa 用的是 Espressif/Cadence 的 Nexus 风格 XDM（Xtensa Debug Module）。
 
@@ -1306,24 +1321,23 @@ flowchart TB
 
 指令执行有 idle 时钟（`MIN_EXEC_IDLE_CYCLES`/`MAX_EXEC_IDLE_CYCLES`）处理“上一指令还在执行”的状态。
 
-##### 4.3.2 寄存器与窗口
+##### 4.3.2 寄存器缓存与窗口寄存器
 
 `XtensaCommunicationInterface` 处理两个 Xtensa 特有的复杂性：
 
 - **Debug Level**：调试异常可以配置在 L2–L7，PC/PS 分别存在 `EpcN`/`EpsN`，需要按 level 选择正确的寄存器；
-- **窗口寄存器文件**：Xtensa 是 windowed ABI，物理寄存器比逻辑寄存器多，`register_cache.rs` 维护缓存，把当前窗口映射出来。
+- **窗口寄存器文件与 `RegisterCache`**：Xtensa 是 windowed ABI，逻辑窗口与物理寄存器之间的旋转由 `WindowProperties`（`has_windowed_registers`、`num_aregs`、`window_regs`、`rotw_rotates`）配合 `ROTW`/`WindowBase` 管理；而 `register_cache.rs` 的职责是缓存寄存器值（`original_value`/`current_value`/`dirty` 及延迟的 `Handle<CommandResult>`），既避免重复 JTAG 读取，也负责在 XDM 注入指令借用 `SCRATCH_REGISTER` 前后保存并恢复被覆盖的寄存器。
 
-`XtensaCoreState` 还记录 `pc_written`（是否刚写过 PC，避免 resume 时重复加 1）和 `current_instruction`。
+`XtensaCoreState` 还记录 `pc_written`（是否刚写过 PC，避免 resume 时重复推进）和 `current_instruction`。
 
-##### 4.3.3 指令解码
+##### 4.3.3 指令编码与断点/单步识别
 
-`xtensa/arch/instruction` 解码 16/24 位指令。调试器需要它来：
+`xtensa/arch/instruction` 的职责是 **24 位指令编码器**（`Instruction::encode_bytes` → `InstructionEncoding::Narrow(u32)`），用于把读写寄存器、访存、旋转窗口等指令编码后注入 XDM 的 `DIR0`/`DIR0EXEC`，而不是通用反汇编/解码器。针对单步、半主机和断点跳过，probe-rs 的实际做法是：
 
-- **单步**：识别 `waiti`（不会真正单步执行，而是等中断），需要特殊处理；
-- **半主机**：识别 `break` 形式的 semihosting 调用；
-- **PC 前进**：区分指令宽度以计算下一条指令地址。
+- **单步与半主机**：`xtensa/mod.rs` 的 `current_instruction()` 读取 PC 处 3 字节内存，与编译期编码好的常量 `SEMI_BREAK`（`Break(1, 14)`）和 `WAITI`（掩码 `0xFFF0FF`）比对，分别触发半主机分发和 `waiti` 特殊单步；
+- **断点后 PC 前进**：`skip_breakpoint` 直接读取硬件 `DebugCause` 标志位——`break_instruction()` 推进 +3 字节、`break_n_instruction()` 推进 +2 字节，无需对任意指令做长度解码。
 
-所以 Xtensa 是三种架构里唯一需要“指令级解码”才能正确单步和识别半主机的。
+即便如此，Xtensa 仍是三种架构中对“通过 XDM 注入指令来完成日常调试操作”依赖最深的架构。
 
 #### 4.4 调试序列（sequences）的作用与厂商差异
 
@@ -1341,19 +1355,22 @@ flowchart TB
 
 | 钩子 | 对应 CMSIS-Pack 函数 | 作用 |
 | --- | --- | --- |
-| `debug_port_setup` | `DebugPortSetup` | 建立 DP 连接，SWD/JTAG 切换、dormant/alert |
+| `debug_port_setup` / `debug_port_start` / `debug_port_connect` / `debug_port_stop` | `DebugPortSetup` / `DebugPortStart` / `DebugPortStop` | 建立 DP 连接、上电、SWD/JTAG 切换、dormant/alert 与断开 |
 | `debug_device_unlock` | `DebugDeviceUnlock` | 解锁芯片（受 `Permissions` 控制，可能触发擦除） |
 | `debug_core_start` | `DebugCoreStart` | 使能内核调试 |
+| `reset_system` | `ResetSystem` | 发起系统复位 |
 | `reset_hardware_assert` / `deassert` | `ResetHardwareAssert` / `ResetHardwareDeassert` | 复位线控制（connect-under-reset） |
 | `reset_catch_set` / `clear` | `ResetCatchSet` / `ResetCatchClear` | 复位后停在第一条指令 |
 | `recover_support_start` | `RecoverSupportStart` | 低功耗丢连接后的恢复 |
 | `debug_core_stop` | `DebugCoreStop` | 断开调试 |
+| `trace_start` | `TraceStart` | 配置 SWO/TPIU/TMC 前的厂商特定引脚与时钟使能 |
+| `allowed_access_ports` | — | 限制允许枚举/访问的 AP 列表 |
 | `detect_memory_map` | — | 运行时探测/修正内存映射 |
 | `on_attach` | — | 内核 attach 前回调 |
-| `prepare_loading_to_ram` | — | RAM 启动镜像写入前准备 |
+| `prepare_loading_to_ram` / `prepare_running_on_ram` | — | RAM 启动镜像写入与运行前准备 |
 | `debug_erase_sequence` / `debug_flash_sequence` / `flash_compare` | — | host-side 擦除/烧录/校验 |
 
-默认实现是 `DefaultArmSequence`；厂商在 `vendor/*/sequences` 里覆盖需要的钩子，例如 ST 的 STM32H7/N6、NXP 的 MCX、TI 的 ICEPick、Infineon 的 PSoC、Nordic 的 nRF52/53/54、Raspberry Pi 的 RP2040/RP235x 等。
+默认实现是 `DefaultArmSequence`；厂商在 `vendor/*/sequences` 里覆盖需要的钩子，例如 ST 的 STM32H7/N6、NXP 的 MCX、TI 的 ICEPick/CC23xx-CC27xx、Infineon 的 PSoC C3 / PSoC Edge / XMC / TLE、Nordic 的 nRF52/53/54、Raspberry Pi 的 RP2040/RP235x 等。
 
 ##### 4.4.2 RISC-V / Xtensa 的序列钩子
 
@@ -1363,19 +1380,19 @@ flowchart TB
 | --- | --- | --- |
 | 连接后 | `on_connect` | `on_connect` |
 | 停止时 | `on_halt` | `on_halt` |
-| 复位后停住 | `reset_catch_set` / `reset_catch_clear`（`resethaltreq`） | `reset_system_and_halt` |
+| 复位后停住 | `reset_catch_set` / `reset_catch_clear`（`resethaltreq`）及 `reset_system_and_halt` | `reset_system_and_halt` |
 | 内存映射 | `detect_memory_map` | `detect_memory_map` |
 | RAM 运行准备 | `prepare_loading_to_ram` / `prepare_running_on_ram` | 同名 |
 | host-side flash | `debug_flash_sequence` | `debug_flash_sequence` |
 | flash compare | `flash_compare` | `flash_compare` |
 | 半主机 | `on_unknown_semihosting_command` | `on_unknown_semihosting_command` |
 
-##### 4.4.3 序列与目标数据的关系
+##### 4.4.3 序列与厂商注册表的绑定方式
 
-序列不是硬编码在架构层，而是从目标描述里选出来的。`probe-rs-target` 的 `ChipFamily`/`Chip` 里记录每个芯片用哪个 vendor 序列；`target-gen` 从 CMSIS-Pack 的 debug description 生成 YAML 时带上这些信息。这样：
+与直觉相反，**`probe-rs-target` 的 `ChipFamily`/`Chip` YAML 中并不存储调试序列字段，`target-gen` 也不会从 CMSIS-Pack 解析 debug description**。实际的绑定发生在运行时构造 `Target::new()` 时：调用 `crate::vendor::try_create_debug_sequence(chip)`，按顺序遍历已注册的 22 个内置 `Vendor`（及 `probe-rs-espressif` 等插件通过 `register_vendor` 插入队首的厂商），由各厂商的 Rust 代码按 `chip.name` 匹配并返回对应的 `*DebugSequence`；若无厂商命中，则回退到 `DefaultArmSequence` / `DefaultRiscvSequence` / `DefaultXtensaSequence`。这样：
 
-- 核心库不需要知道“STM32H7 的复位流程”或“PSoC6 的解锁流程”；
-- 新芯片支持往往是“选一个已有序列 + 写目标 YAML”，而不是改架构代码；
+- 架构层（`architecture/`）与目标数据层（`probe-rs-target`）都无需硬编码“STM32H7 的复位流程”或“Infineon PSoC C3 / Edge 的解锁流程”；
+- 绝大多数标准芯片只需要提供目标 YAML 即可直接复用默认序列或既有厂商前缀匹配；只有需要特殊解锁/复位/烧录行为时才在 `vendor/` 或插件中补写 Rust 序列；
 - host-side flashing（`debug_flash_sequence`）和 flash compare（`flash_compare`）也让“不适合在目标 RAM 跑 FLM 算法”的芯片有另一条烧录路径。
 
 #### 4.5 多架构统一的边界与代价
@@ -1400,14 +1417,14 @@ enum ArchitectureInterface {
 - **动态分发开销**：每个 `Core` 里是一个 `Box<dyn CoreInterface>`，调用经虚函数分发。
 - **架构覆盖面**：目前只有 ARM、RISC-V、Xtensa；MIPS、ARC 等不在支持范围。
 
-还有一个硬约束：`Target::architecture()` 断言目标里所有核必须同架构（`ArmWithRiscv` 是特例，因为 RP2350 这种芯片把 RISC-V 核挂在 ARM DAP 的 mem-AP 后面）。这也是为什么多架构混合核的处理相对有限。
+还有一个硬约束：`Target::architecture()` 与 `ChipFamily::validate()` 都严格禁止同一个 `Chip` 变体内混用不同架构的核。以 RP235x 为例，`RP235x.yaml` 定义了**两个独立变体**：`RP235x`（两个 `armv8m` 核）和 `RP235x_riscv`（两个 `riscv` 核，通过 `mem_ap: !v2 0xa000` 访问）；`ArchitectureInterface::ArmWithRiscv` 是为后者这种“全 RISC-V 核挂在 ARM DAP 的 mem-AP 后面”准备的传输组合，而不是对 `Target::architecture()` 同架构约束的例外。这也解释了为什么真正异构多核（同一变体同时操作 ARM 与 RISC-V 核）目前仍受限。
 
 #### 4.6 本章小结
 
-- ARM 的调试链是 DP → AP → Memory-AP → ROM table → 组件/内核，`DapAccess`/`DpAccess`/`ApAccess` 三层类型化访问覆盖 ADIv5/ADIv6 差异。
-- RISC-V 把物理传输收敛到 `DtmAccess`，Debug Module 提供抽象命令、SBA、triggers、hart/XLEN 管理。
-- Xtensa 通过 Nexus XDM 访问，额外的寄存器缓存和指令解码是它区别于另外两家的复杂点。
-- 三种 `*DebugSequence` trait 是厂商扩展点，把 CMSIS-Pack debug description 和 vendor 私有逻辑下沉到目标描述，而不是核心库。
+- ARM 的调试链是 DP → AP → Memory-AP → ROM table → 组件/内核，`DapAccess`/`DpAccess`/`ApAccess` 与 `DapTransport`/`ADIMemoryInterface`（含批量操作与 `MemoryAp` epoch 缓存）覆盖 ADIv5/ADIv6 差异。
+- RISC-V 把物理传输收敛到 4 种 `DtmAccess`，Debug Module 提供 `ProgramBuffer`/`SystemBus`/`AbstractCommand` 三种访存路径、triggers、`CacheSync` 与 hart/XLEN 管理。
+- Xtensa 通过 Nexus XDM 访问，靠 `WindowProperties` + `RegisterCache` 与 24 位指令编码器（注入 `DIR0`/`DIR0EXEC`）完成日常寄存器读写与 `waiti`/半主机处理。
+- 三种 `*DebugSequence` trait 是厂商扩展点，由 `Target::new()` 通过 `Vendor` 注册表按芯片名动态匹配绑定，而不是写入 YAML。
 - 统一的 `CoreInterface`/`MemoryInterface` 让上层共享烧录、RTT、DAP、GDB，但寄存器、断点、复位、半主机、错误模型仍是每架构一套实现。
 
 下一章进入目标描述体系，看这些架构信息如何被编码进 YAML、如何在构建期变成 bincode，以及 `Registry` 如何把它们变成可用的 `Target`。
@@ -1448,11 +1465,13 @@ chip_detection: [ ... ]     # 可选
 - 引用了不存在的 Flash 算法；
 - 没有任何 core 的芯片；
 - 同一芯片混用不同架构的 core；
-- `debug_base`/`cti_base` 缺失的 Cortex-A/R；
+- 缺少 `debug_base` 的 `Armv7a`/`Armv7r`/`Armv8a`，或缺少 `cti_base` 的 `Armv8a`；
+- Xtensa `debug_level` 超出 `2..=7`；
 - core 与 `core_access_options` 类型不匹配；
-- 内存端口名与 core/其他端口重名；
+- 内存端口名与 core/其他端口重名，或内存区域引用了不存在的 core/memory port（或 `cores` 为空）；
 - 空内存映射（非 Generic）；
 - 越界/不落在 RAM 内的 RTT 扫描区域。
+- （注：运行时调用 `Registry::add_target_family` 时还会额外校验 `default_binary_format` 是否已注册到 `ImageFormat`。）
 
 ##### 5.1.2 `Chip`
 
@@ -1552,13 +1571,12 @@ let dest_path = Path::new(&out_dir).join("targets.bincode");
 probe_rs_target::process_targets(&source_paths, &dest_path);
 ```
 
-`process_targets` 的流程：
+`process_targets`（使用 `bincode` v2 标准编码）的流程：
 
 1. 递归遍历目录（排序，保证可复现）；
 2. 逐个 `yaml_serde::from_str::<ChipFamily>`；
-3. bincode 序列化整个 `Vec<ChipFamily>`；
-4. 反序列化校验一次，失败直接 panic（避免发布坏目标库）；
-5. 写入 `OUT_DIR/targets.bincode`。
+3. bincode v2 序列化整个 `Vec<ChipFamily>` 并写入 `OUT_DIR/targets.bincode`；
+4. 对产物做一次往返反序列化校验，失败直接 panic（避免发布坏目标库）。
 
 运行时 `registry.rs` 用 `include_bytes!` 嵌入：
 
@@ -1566,7 +1584,7 @@ probe_rs_target::process_targets(&source_paths, &dest_path);
 const BUILTIN_TARGETS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/targets.bincode"));
 ```
 
-首次使用时 `LazyLock<RwLock<Vec<ChipFamily>>>` 解码一次；`Registry::from_builtin_families()` 克隆到自己的 `Vec`，再叠加通用目标。
+首次使用时 `LazyLock<RwLock<Vec<ChipFamily>>>` 解码一次；`Registry::from_builtin_families()` 克隆到自己的 `Vec`，再附加 6 个内置通用目标家族（`Generic ARMv6-M`、`Generic ARMv7-M`、`Generic ARMv7E-M`、`Generic ARMv8-M`、`Generic RISC-V`、`Generic RISC-V 64-bit`）。
 
 这样做的收益：
 
@@ -1593,7 +1611,7 @@ pub struct Registry {
 `get_target_by_name(name)` 支持：
 
 - 精确匹配；
-- 前缀匹配（`match_name_prefix`），但小写 `x` 可匹配任意字符；
+- 前缀匹配（`match_name_prefix(pattern, name)`）：注册表型号/封装名（`pattern`，如 `STM32G081KBUx`、`nRF51822_xxAA`）中的小写 `x` 作为通配符，大小写不敏感地匹配用户输入的任意字符（`search_chips` 则反向传参，使用户输入中的 `x` 作为通配符）；
 - 多处匹配时报 `ChipNotUnique` 并列出候选；
 - 唯一前缀匹配会给出“建议使用完整名字”的 warning。
 
@@ -1601,7 +1619,7 @@ pub struct Registry {
 
 ##### 5.3.2 按芯片信息查找
 
-`get_target_by_chip_info(ChipInfo::Arm { manufacturer, part })`：
+`get_target_by_chip_info(ChipInfo::Arm(ArmChipInfo { manufacturer, part }))`（`ChipInfo::Arm` 为元组变体）：
 
 - 先用 JEP106 过滤 family；
 - 再用 `part` 过滤 variant；
@@ -1626,7 +1644,7 @@ pub struct Registry {
 | 形式 | 行为 |
 | --- | --- |
 | `Unspecified(name)` | 走 `Registry` 名字查找 |
-| `Specified(Target)` | 直接使用调用方构造的 `Target` |
+| `Specified(Box<Target>)` | 直接使用调用方构造的 `Target` |
 | `Auto` | 先 attach 到未知目标，再走自动识别 |
 
 #### 5.4 芯片自动识别：IDCODE 与 magic
@@ -1668,7 +1686,7 @@ pub struct Registry {
 | 子命令 | 输入 | 输出 |
 | --- | --- | --- |
 | `pack` | `.pack` zip 或含 `.pdsc` 的目录 | 目标 YAML |
-| `arm` | Keil `Keil.pidx`（可过滤） | 目标 YAML |
+| `arm` | Keil `index.pidx`（可过滤） | 目标 YAML |
 | `elf` | FLM ELF | 算法 YAML/更新已有 YAML |
 | `test` | 模板 YAML + ELF + 探针 | 在真实芯片上测试算法 |
 | `reformat` | YAML 文件/目录 | 规范化格式（`--check` 只检查） |
@@ -1683,7 +1701,7 @@ pub struct Registry {
 - 生成 `ChipFamily`，`generated_from_pack = true`，记录 `pack_file_release`；
 - 目前 `svd`、`jtag.scan_chain` 等字段仍是 TODO。
 
-`arm` 从 Keil 的 `Keil.pidx` 拉取 pack 列表：
+`arm` 从 Keil 的 `https://www.keil.com/pack/index.pidx`（命令行注释里沿用旧称 `Keil.pidx`）拉取 pack 列表：
 
 - 默认只生成 probe-rs 已支持的 family（避免生成大量无法维护的目标）；
 - `--filter` 可以突破这个限制；
@@ -1702,7 +1720,7 @@ pub struct Registry {
 - `VendorFunc_*` → `vendor_functions`（去掉前缀）；
 - `--fixed-load-address` 时要求各段在 RAM 中连续，并记录 `load_address`/`data_section_offset`。
 
-`--update` 会读取已有 YAML，保留 `load_address`、`cores`、`description`、`rtt_poll_interval` 等无法从 ELF 推导的字段，再用 `yaml_update` 尽量保留注释。
+`--update` 会读取已有 YAML，保留 `load_address`、`cores`、`description`、`rtt_poll_interval` 等无法从 ELF 推导的字段，并用 `yaml_update` 尽量保留注释；此外 `target-gen elf` 还会执行 `compact()` 压缩（排序内存区域、省略默认的 `MemoryAccess`/`stack_overflow_check`、对重复 Flash 算法保留地址范围最宽的一份）。
 
 ##### 5.5.3 `reformat`
 
@@ -1829,7 +1847,8 @@ pub struct FlashLayout {
 
 - `Match` 扇区：删除它的页、fill、data block；
 - `Empty` 扇区：从“待擦除”移到 `unerased_sectors`，只编程不擦除；
-- `Mismatch` 扇区：保留擦除和编程。
+- `Mismatch` 扇区：保留擦除和编程；
+- **跨扇区页修正（`erase_under_kept_pages`）**：若某个脏页横跨多个扇区，其下方原本判为 `Match` 的扇区会被重新提回 `Mismatch`（触发擦除），避免重编程跨扇区页时破坏未擦除内容。
 
 `FlashPage` / `FlashSector` / `FlashFill` / `FlashDataBlockSpan` 都是布局的“名词”，不是实际硬件操作；真正的擦除/编程发生在 `Flasher` 或 `HostSideFlasher`。
 
@@ -1851,35 +1870,35 @@ pub struct FlashLayout {
 - 把 `pc_*` 偏移转换成绝对地址；
 - 根据可用 RAM 决定单缓冲还是双缓冲。
 
-RAM 布局大致是：
+在最常见的单 RAM 区域且未显式指定 `data_load_address` 时，`data_load_addr = code_end`，页缓冲紧接代码/数据之后，**栈放在页缓冲后面**：
 
 ```text
 load_address
-┌──────────────┐
-│ 返回陷阱 header │
-├──────────────┤
-│ 算法代码 code  │
-├──────────────┤
-│ 数据 data      │
-├──────────────┤
-│ 栈 stack       │
-├──────────────┤
-│ page buffer 0  │
-├──────────────┤
-│ page buffer 1  │  ← 仅双缓冲
-└──────────────┘
+┌────────────────────┐
+│ 返回陷阱 header     │
+├────────────────────┤
+│ 算法代码 + 静态数据 │  ← static_base = code_start + data_section_offset
+├────────────────────┤
+│ page buffer 0      │  ← data_load_addr（默认 = code_end）
+├────────────────────┤
+│ page buffer 1      │  ← 仅双缓冲
+├────────────────────┤
+│ 栈 stack           │  ← stack_bottom .. stack_top
+└────────────────────┘
 ```
+
+只有当 YAML 显式指定了 `data_load_address` 且 `code_end + stack_size <= data_load_addr`，或页缓冲放在独立的 `data_ram_region` 中时，栈才会落在代码与页缓冲之间（或留在 `ram_region` 中）。
 
 栈大小默认 512 字节（`FLASH_ALGO_STACK_SIZE`），可由 YAML 的 `stack_size` 覆盖；栈对齐 ARM 8 字节、RISC-V/Xtensa 16 字节。
 
 ##### 6.2.2 加载与调用
 
-`Flasher::load`：
+`Flasher::load`（以及在 RAM 内容失效时跳过复位的 `Flasher::ensure_loaded` / `code_valid` 标记）：
 
-1. `core.reset_and_halt()`；
+1. `core.reset_and_halt()`（仅首次加载；若只是 `code_valid == false` 重载算法则跳过复位，避免破坏 FPGA 等外设状态）；
 2. 把算法代码写到 `load_address`；
 3. 读回并逐字比较，失败返回 `FlashAlgorithmNotLoaded`；
-4. 用 `0x56` 填栈，用于后续栈溢出检测。
+4. 若 `algo.stack_overflow_check` 为真（默认 `true`），用 `0x56` 填栈，用于后续栈溢出检测。
 
 `ActiveFlasher::call_function` 负责调用约定：
 
@@ -1899,7 +1918,8 @@ load_address
 - 超时返回 `FlashError::Core(Error::Timeout)`；
 - 每 `rtt_poll_interval` 读一次 FLM 的 RTT 输出；
 - 读 `r0` 作为结果；
-- 检查栈底是否仍是 `0x56`，不是则 `StackOverflowDetected`。
+- 若开启 `stack_overflow_check`，检查栈底是否仍是 `0x56`，不是则 `StackOverflowDetected`。
+- （针对带看门狗的芯片，如 nRF91，看门狗喂狗逻辑编译在对应的 FLM 算法二进制内部，而非由主机侧 `flasher.rs` 额外注入。）
 
 各入口的参数：
 
@@ -1916,7 +1936,7 @@ load_address
 
 `transfer_encoding` 允许算法只接受压缩数据：`Miniz` 会把连续镜像 zlib 压缩后按页写入，算法自己按“第一页前 4 字节是压缩长度、短页表示镜像结束”的约定解压。`FlashEncoder` 负责编码，`Flasher` 不关心具体压缩格式。
 
-`vendor_functions` 是 `target-gen` 从 ELF 的 `VendorFunc_*` 符号提取的扩展入口，`ActiveFlasher::call_vendor_function` 可以用 r0–r3 调用它们。签名校验（`VendorFunc_Signatures_md5`）就是通过这个机制接入的。
+`vendor_functions` 是 `target-gen` 从 ELF 的 `VendorFunc_*` 符号提取的扩展入口，`ActiveFlasher::call_vendor_function` 可以用 r0–r3 调用它们：返回负的 `i32` 时视为 `RoutineCallFailed`，返回非负值则作为 `Ok(u32)` 传回数据。签名校验（`VendorFunc_Signatures_md5`）以及 Espressif 的动态 Flash 容量探测（`VendorFunc_FlashSize`，由 `detect_memory_map` 调用）与芯片版本探测（`VendorFunc_ChipRevision`）都通过这套机制接入。
 
 #### 6.3 擦除、编程、校验策略
 
@@ -1951,7 +1971,7 @@ CLI 对应 `--preverify`、`--verify`、`--chip-erase`、`--restore-unwritten`�
 
 - 如果某个 flasher 只能整片擦除，强制 chip erase；
 - 如果某个 flasher 不支持 chip erase，退回扇区擦除；
-- 为每个阶段（Fill/Erase/Program/Verify/Ram）创建进度条。
+- 为每个阶段（`Compare`/`Fill`/`Erase`/`Program`/`Verify`/`Ram`，共 6 种 `ProgressOperation`）创建进度条。
 
 ##### 6.3.3 擦除
 
@@ -1975,14 +1995,13 @@ CLI 对应 `--preverify`、`--verify`、`--chip-erase`、`--restore-unwritten`�
 - 编程过程中的 `verify=true`：`FlasherOps::program` 末尾调用 `CompareChain::for_algorithm(Purpose::Verify { ignore_fills: false })`，因为 fills 已经恢复，整页都应匹配；
 - 独立 `verify`：`CompareChain::for_algorithm(Purpose::Verify { ignore_fills: true })`，忽略 fills，只校验镜像数据。
 
-Compare 链按成本从低到高：
+`CompareChain::for_algorithm` 按如下结构组装后端（`probe-rs/src/flashing/compare/mod.rs`）：
 
-1. **算法签名**（`VendorFunc_Signatures_md5`）：算法对一段范围算 MD5，host 只传范围、收签名；最便宜。
-2. **厂商 `flash_compare`**：`DebugSequence` 提供的专用比较方法（例如某些外部 Flash/特殊控制器）。
-3. **CMSIS `Verify`**：把期望数据传到 page buffer，调用 FLM 的 `pc_verify`；成功返回 `address+size`，失败返回出错地址。
-4. **`ReadFlash`**：用 FLM 的 `pc_read` 读回，再在 host 比较。
-5. **core 回读**：直接 `core.read` 读 Flash 内容，最慢但最通用。
-6. **`BlankCheck`**：在比较前判断扇区是否为空；空扇区若期望也为空则 `Match`，否则 `Empty`（只编程不擦除）。
+1. **算法签名**（可选，`AlgorithmSignatures` / `VendorFunc_Signatures_md5`）：算法对一段范围算 MD5，host 只传范围、收签名，成本最低；
+2. **厂商 `flash_compare`**（可选，`DebugSequence::flash_compare`）：厂商提供的专用硬件比较（当前仓库中实现了 NXP 的 `McxMisrCompare` 硬件 MISR 校验与 TI 的 `SaciCompare`）；
+3. **最终兜底后端（三选一互斥，不串联）**：按 `if / else if / else` 只选其中一个——有 `pc_verify` 则用 **CMSIS `Verify`**（把期望数据传到 page buffer，调用 `pc_verify`，成功返回 `address+size`）；否则有 `pc_read` 则用 **`ReadFlash`**（调用 `pc_read` 读回后由主机比对）；否则退回到 **core 回读**（直接 `core.read`，最慢但最通用）。
+
+至于 **`BlankCheck`**，它并不是链尾的第 6 个后端，而是内嵌在上述三个兜底后端中的**前置检查辅助**（`compare_after_blank_check` / `read_after_blank_check`）：当算法提供 `pc_blank_check` 且区域外填充为 `Outside::Erased(_)` 时，会先调用 `BlankCheck` 判断扇区是否为空，空扇区直接判为 `Match` 或 `Empty`（只编程不擦除），同时避免在带 ECC 的已擦除 Flash 上直接读回触发总线错误。
 
 比较结果是 `Match` / `Mismatch` / `Empty`；`prune` 用它们删掉不必要的擦除/编程，并保持进度条最终填满。
 
@@ -2034,15 +2053,15 @@ ELF 的细节：
 
 镜像兼容性：`FlashLoader::load_image` 可以接收 `InstructionSet`，并用 `InstructionSet::is_compatible` 检查 Thumb2/A32/A64/RISC-V（含 C/F/E 扩展）/Xtensa 是否匹配目标 core。不匹配时返回 `IncompatibleImage`。
 
-插件格式：`probe-rs-espressif` 注册 `IdfLoaderFactory`，把 ESP IDF 的 bootloader/partition 镜像转换成 `FlashLoader` 数据；`ImageFormat` 的 `create_loader` 可以接收 YAML `options`，所以同一格式可以有不同参数。
+插件格式：`probe-rs-espressif` 注册 `IdfLoaderFactory`（支持别名 `idf`、`esp-idf`、`espidf`），把 ESP IDF 的 bootloader/partition/app 镜像转换成 `FlashLoader` 数据，并可结合 `VendorFunc_ChipRevision` 校验芯片版本；`ImageFormat` 的 `create_loader` 可以接收 YAML `options`，所以同一格式可以有不同参数。
 
 #### 6.5 host-side flashing
 
 有些芯片不适合“把 FLM 加载到 RAM 再执行”：
 
-- TI CC23xx/CC27xx 用 SACI 命令；
-- TI CC35xx 需要释放探针，交给 SimpleLink WiFi Toolbox 之类的外部工具；
-- 某些外部 Flash/控制器需要 host 直接发命令。
+- **TI CC23xx/CC27xx**（`vendor/ti/sequences/cc23xx_cc27xx.rs`）：通过 SACI 命令由主机直接完成擦除与编程；
+- **GigaDevice GD32H7xx**（`vendor/gigadevice/sequences.rs`）：同样实现了 `DebugFlashSequence`；
+- （注：源码注释中也以 TI CC35xx + SimpleLink WiFi Toolbox 作为设计动机示例，但当前仓库中尚未提供 CC35xx 的 `DebugFlashSequence` 实现。）
 
 `DebugFlashSequence` 就是为这些场景准备的、架构无关的接口：
 
@@ -2099,7 +2118,7 @@ host-side 路径与 RAM 算法路径共享同一套 `FlashLoader`/`FlashLayout`/
 - `probe-rs verify`：单独跑校验，不重新烧录；
 - `probe-rs info`：确认目标、内存映射、算法；
 - `RUST_LOG=probe_rs::flashing=debug` / `--log-file`：看算法选择、页/扇区、错误码；
-- `FlashProgress` 的 `ProgressEvent`：Fill/Erase/Program/Verify/Ram 分阶段进度，失败时能看出卡在哪一阶段。
+- `FlashProgress` 的 `ProgressEvent`：Compare/Fill/Erase/Program/Verify/Ram 分阶段进度，失败时能看出卡在哪一阶段。
 
 ##### 6.6.3 恢复建议
 
@@ -2119,7 +2138,7 @@ host-side 路径与 RAM 算法路径共享同一套 `FlashLoader`/`FlashLayout`/
 - host-side flashing 为不能在 RAM 跑 FLM 的芯片提供了另一条路径，但复用同一套布局、进度和校验框架。
 - 失败模式大多能归因到“算法/YAML/RAM 布局/权限/时序”五类；日志、RTT、布局 SVG 和分阶段进度是最有效的排查手段。
 
-这些设计的代价是：FLM 是二进制黑盒，YAML 的 memory map/算法参数一旦有误，错误往往在很晚才暴露；双缓冲、压缩传输、fills 等优化也增加了状态组合。下一章将进入调试信息与调试器，看 `probe-rs-debug` 如何在 `Core` 之上构建 DWARF 栈展开、变量渲染和 DAP。
+这些设计的代价是：FLM 是二进制黑盒，YAML 的 memory map/算法参数一旦有误，错误往往在很晚才暴露；双缓冲、压缩传输、fills 等优化也增加了状态组合。下一章将进入会话、内核与内存抽象，看 `Probe → Session → Core` 的所有权模型、多核访问与 CoreDump 如何串起整条运行时主线。
 
 ### 第 7 章 会话、内核与内存
 
@@ -2184,9 +2203,10 @@ pub struct Core<'probe> {
 2. **选择接口路径**：
    - ARM DAP：`attach_arm_debug_interface`；
    - JTAG：`attach_jtag`（RISC-V / Xtensa）。
-3. **ARM 路径**：`probe.attach_to_unspecified()` → 选 DP → `debug_device_unlock`（受 `Permissions` 控制）→ 可选 reset catch / reset deassert → 为每个 core 打开调试 → 构建 `ArmCommunicationInterface`，必要时构造 `ArmWithRiscv`。
-4. **JTAG 路径**：扫描链、TAP 选择、`RiscvInterfaceBuilder` 或 `XtensaCommunicationInterface`，并执行 `on_connect` 序列。
-5. **保存每核状态**：`CombinedCoreState { core_state, specific_state, id }`，之后 `Session::core()` 复用。
+3. **ARM 路径**：若为 `AttachMethod::UnderReset`，先 `reset_hardware_assert` 再 `probe.attach_to_unspecified()`；随后 `try_into_arm_debug_interface` → `select_debug_port` → `debug_device_unlock`（受 `Permissions` 控制）→ `arm_reset_catch_set` → `reset_hardware_deassert` → 为每个 core 打开调试（`enable_arm_debug`）→ `build_arm_interfaces`（产出 `ArchitectureInterface::Arm(Box<dyn ArmDebugInterface>)` 或 `ArmWithRiscv`）→ `wait_for_core_halted(100ms)` 与 `reset_catch_clear`。
+4. **JTAG 路径**：扫描链、TAP 选择、`RiscvInterfaceBuilder` 或 `XtensaCommunicationInterface`；注意 `attach_jtag` 仅对 `DebugSequence::Riscv` 调用 `on_connect`，对 `DebugSequence::Xtensa` 为 no-op。
+5. **保存每核状态并清理旧断点**：构造 `CombinedCoreState { core_state, specific_state, id }` 供 `Session::core()` 复用，并在返回前调用 `session.clear_all_hw_breakpoints()?` 清除目标残留硬件断点。
+6. **辅助会话级能力**：CLI/DAP 侧通过 `--attach-timeout` / `attachTimeout` / `PROBE_RS_ATTACH_TIMEOUT` 在探针正被其他进程占用时持续重试直到超时（遇到永久故障则快速失败）；会话建立后，`Session::detect_memory_map()` 提供每会话一次性的动态内存映射探测（例如 ESP 芯片在烧录前通过 `VendorFunc_FlashSize` 探测真实 Flash 容量），`Session::driver_mut()` 支持向下转型调用具体探针驱动的专属命令。
 
 这里的关键是：**会话级 attach 只建立“到目标的通道”和“每核的通用状态”，并不返回任何 `Core`**。真正的内核 attach（调试序列的 `on_attach`、memory interface 绑定）发生在 `Session::core()`。
 
@@ -2204,8 +2224,8 @@ let mut core = session.core(0)?;
 
 `CombinedCoreState` 同时保存：
 
-- `CoreState`：通用状态（core 类型、访问选项、当前 status 等）；
-- `SpecificCoreState`：架构特定状态（Cortex-M/A/R、RISC-V、Xtensa）；
+- `CoreState`：仅保存 `core_access_options: ResolvedCoreOptions`（解析后的访问选项）；
+- `SpecificCoreState`：架构特定状态（`CortexMState`、`CortexARState`、`RiscvCoreState`、`XtensaCoreState` 等），`CoreType` 与缓存的 core status 均由它派生/持有；
 - `id`。
 
 每次 `Session::core()` 都会经过架构 attach 路径并构造一个新的 `Core` 视图；内核状态仍留在 `Session.cores`。这就是“视图短命、状态长命”的设计。
@@ -2255,7 +2275,7 @@ let mut core = session.core(0)?;
 
 | 方法 | 行为 |
 | --- | --- |
-| `halt(timeout)` | 请求停止并等待，超时返回 `Core(Error::Timeout)` |
+| `halt(timeout)` | 请求停止并等待，超时返回 `Error::Timeout`（由 `ArmError::Timeout` 转换）或对应探针/架构的 `Timeout` 变体（如 `RiscvError::Timeout`、`XtensaError::Timeout`） |
 | `run()` | 继续执行 |
 | `step()` | 单步一条指令后停止 |
 | `reset()` | 复位后继续运行 |
@@ -2305,7 +2325,7 @@ core.clear_all_hw_breakpoints()?;
 
 ##### 7.3.1 寄存器模型
 
-`CoreRegisters` 是一组静态寄存器描述，按 `CoreType` + FPU + 指令集选择：
+`CoreRegisters` 是一组静态寄存器描述，按 `CoreType` + FPU + 指令集选择（`CoreRegisters::for_core_type()` 亦允许在不持有活跃 `Core` 的情况下构造静态寄存器文件，供 RPC/GDB/CoreDump 复用）：
 
 - Cortex-M：`CORTEX_M_CORE_REGISTERS` / `CORTEX_M_WITH_FP_CORE_REGISTERS`；
 - Cortex-A/R：AArch32（16/32 个 FP 寄存器）或 AArch64；
@@ -2317,10 +2337,10 @@ core.clear_all_hw_breakpoints()?;
 | 字段 | 作用 |
 | --- | --- |
 | `id: RegisterId` | 架构内编号（`u16`） |
-| `name` | 架构名（`r0`、`x1`、`a0`…） |
-| `roles` | `RegisterRole` 列表（PC/SP/FP/LR/Argument/Return/…） |
-| `dwarf_id` | DWARF 寄存器号（调试信息用） |
-| `data_type` | `UnsignedInteger(bits)` / `FloatingPoint(bits)` |
+| `dwarf_id: Option<u16>` | DWARF 寄存器号（调试信息用） |
+| `roles: &'static [RegisterRole]` | `RegisterRole` 列表（`Core(name)`、PC/SP/FP/LR/Argument/Return/…）；架构名由 `name()` 方法从 `RegisterRole::Core` 提取，而非独立字段 |
+| `data_type: RegisterDataType` | `UnsignedInteger(bits)` / `FloatingPoint(bits)` |
+| `unwind_rule: UnwindRule` | DWARF/CFI 缺失时的默认栈展开规则 |
 
 `CoreRegisters` 提供：
 
@@ -2353,14 +2373,13 @@ pub trait MemoryInterface<ERR = Error> {
 }
 ```
 
-默认的 `read`/`write` 会处理对齐：
+默认的 `read` 与 `write` 对非对齐地址的处理**并不对称**：
 
-- 地址不是 4 字节对齐时，先用 8 位读写处理头部/尾部；
-- 若目标不支持 8 位传输，返回 `MemoryNotAligned { alignment: 4 }`；
-- 中间部分用 32 位批量读写；
-- `write_mem_32bit`/`write_mem_64bit` 提供更高带宽的字节接口。
+- **`write()`**：若地址或长度未按 4 字节对齐，先用 8 位传输写头部/尾部（目标不支持 8 位传输时返回 `MemoryNotAligned { alignment: 4 }`），中间部分用 32 位批量写；
+- **`read()`**：不采用“8 位头尾”拆分；若 `supports_native_64bit_access()` 为真则走 `read_8`，若 4 字节对齐则直接 `read_mem_32bit`，否则会**向上下扩展成包含目标范围的 4 字节对齐窗口进行过读（over-read）**再切片返回（因此对有读副作用的外设 MMIO 区域不能随意调用非对齐 `read`）；
+- `read_mem_32bit`/`read_mem_64bit` 与 `write_mem_32bit`/`write_mem_64bit` 提供更高带宽的字节接口。
 
-`Operation`/`OperationKind` 支持把多次读写批量提交：
+`Operation`/`OperationKind`（共 14 种操作变体：`Read`/`Read8..64`、`Write`/`Write8..64`、`WriteWord8..64`）支持把多次读写批量提交：
 
 ```rust
 let mut ops = [
@@ -2370,7 +2389,7 @@ let mut ops = [
 core.execute_memory_operations(&mut ops);
 ```
 
-默认实现按顺序执行，遇到错误停止；架构/探针可以覆盖以获得更高的批量效率。
+默认实现按顺序执行，遇到错误停止；架构/探针可以覆盖以获得更高效率——例如 ARM ADIv5（`ADIMemoryInterface`）将其打包成极少的 AP 批量事务，Xtensa 则在单次 halt/resume 窗口内完成整批读写。
 
 `Core` 通过 `CoreMemoryInterface` 实现 `MemoryInterface`；`MemoryAccessPort` 也实现它。区别是：
 
@@ -2379,7 +2398,7 @@ core.execute_memory_operations(&mut ops);
 
 ##### 7.3.3 内存映射寄存器
 
-`MemoryMappedRegister` 是给外设/调试组件用的轻量 trait：把 `u32` 值映射到某个地址，`get_mmio_address` / `get_mmio_address_from_base` 计算地址。CoreSight 组件、Cortex-M 的 DHCSR/DEMCR 等都用它。
+`MemoryMappedRegister<T>` 是给外设/调试组件用的泛型轻量 trait（配合 `memory_mapped_bitfield_register!` 宏），把值类型 `T` 映射到某个地址，`get_mmio_address` / `get_mmio_address_from_base` 计算地址。CoreSight 组件、Cortex-M 的 DHCSR/DEMCR 等都用它。
 
 #### 7.4 多核与 memory port
 
@@ -2429,7 +2448,7 @@ port.read_32(0x2000_0000, &mut buf)?;
 - 借用 `Session`，是临时句柄；用完要 drop，否则其他使用者拿不到 `Session`；
 - 底层可以是 `ArmMemoryInterface`，也可以是 `Core`（`new_for_core`）；
 - 主要用于 RTT：`RttTarget::for_memory_port` 可以用 memory port 的 RAM 区域，而不依赖某个核；
-- 目前 `Session::memory_access_port` 只对 ARM 实现；JTAG（RISC-V/Xtensa）返回 `NotImplemented`。
+- 目前 `Session::memory_access_port` 只对纯 ARM（`ArchitectureInterface::Arm`）实现；`ArmWithRiscv` 与 `Jtag`（RISC-V/Xtensa）均返回 `NotImplemented`。
 
 ##### 7.4.4 Session 的共享方式
 
@@ -2462,12 +2481,12 @@ pub struct CoreDump {
 
 - `store(path)`：用 `rmp-serde`（MessagePack）写文件；
 - `load(path)` / `load_raw(data)`：先尝试按 ELF core 解析（ELF32/ELF64），失败再按 MessagePack 解析；
-- ELF core 支持：PT_NOTE 里的寄存器 + PT_LOAD 里的内存，按 `elf.architecture()` 选择 RISC-V/Xtensa/ARM 的寄存器映射。
+- ELF core 支持：解析 `PT_NOTE` 里的寄存器与 `PT_LOAD` 里的内存，但目前 `CoreDump::load_elf` **仅支持 `Riscv32` 和 `Xtensa`**，ARM 与 `Riscv64` 的 ELF core 会返回 `DecodingElfCoreDump("Unsupported architecture: ...")`（ARM 目标需使用 MessagePack 格式的 `.coredump`）。`CoreDump` 本身还实现了只读的 `MemoryInterface` 供离线栈展开测试复用。
 
 用途：
 
 - DAP 的 REPL `dump` 命令；
-- `probe-rs profile` 的调用栈回溯测试（`*.coredump` / `*_coredump.elf`）；
+- `probe-rs-debug` 栈展开测试与 `probe-rs profile` 的调用栈回溯测试（`*.coredump` / `*_coredump.elf`）；
 - 离线分析/问题复现：把现场 dump 回来，不需要重新连目标。
 
 `coredump` feature 控制整个模块；`CoreDumpError` 区分文件读写、编码/解码、ELF 解析、架构不支持等。
@@ -2622,7 +2641,7 @@ probe-rs 支持三种定位方式：
 - `--scan-region 0x20000000` → 精确地址；
 - `--scan-region 0x20000000..0x20008000` → 范围扫描。
 
-DAP 配置里的 `rttScanRegion` 也映射到同一套类型。这个差异很关键：**库默认扫描 RAM，工具默认依赖 ELF 符号或显式区域**，因为在大 RAM 上全量扫描很慢。
+DAP 配置中**并没有 `rttScanRegion` 字段**——DAP 仅从 ELF 的 `_SEGGER_RTT` 符号推导 `Exact(addr)`，若 ELF 中无此符号或非 ELF 则落为 `Ranges(vec![])`。这个差异很关键：**核心库默认扫描 RAM，工具链（CLI/DAP）默认依赖 ELF 符号或显式 `--scan-region`**，因为在大 RAM 上全量扫描很慢。
 
 扫描流程：
 
@@ -2656,7 +2675,7 @@ DAP 配置里的 `rttScanRegion` 也映射到同一套类型。这个差异很�
 
 `RttClient`（probe-rs-tools）在此之上增加了：
 
-- 记录控制块地址，目标初始化 RTT 后再次尝试；
+- 记录控制块地址，目标初始化 RTT 后再次尝试；若持续 5 秒（`MISSING_CONTROL_BLOCK_WARNING_DELAY`）仍未出现控制块，每次 attach 会打印一次提示；
 - 发现 `ControlBlockCorrupted` 或 `ReadPointerChanged` 时丢弃连接并重新 attach；
 - `configure_from_loader`：如果加载器会写到控制块地址，则禁止清空 magic；
 - `memory_port`：优先选择一个能同时覆盖控制块和所有缓冲区的 memory port，否则退回 core，并警告“通过 core 轮询可能会 halt 目标”；
@@ -2682,8 +2701,8 @@ DAP 配置里的 `rttScanRegion` 也映射到同一套类型。这个差异很�
 
 - `parse_metadata` 从 ELF 读取 defmt 表、Zephyr 日志字典、`_SEGGER_RTT` 地址；
 - 创建 `RttClient`，传给烧录流程（用于清空/保留控制块）和监控流程；
-- `TargetOutput` 统一管理 RTT、半主机、串口输出；
-- 每个 up 通道有独立解码器：defmt 通道用 defmt decoder，Zephyr 日志通道用字典解码器，其余自动检测文本/二进制；
+- `TargetOutput` 统一管理 RTT、半主机、串口输出（串口转发以 10ms 读超时 / 50ms 尾读并行运行，终端交互中可用 `Ctrl-D` 在 RTT down 通道与串口之间切换输入目标）；
+- 每个 up 通道有独立解码器：defmt 通道用 defmt decoder，Zephyr 日志通道用字典解码器，其余非 `defmt` 命名的 RTT 通道（以及半主机 `stdout`/`stderr`）均会自动检测**文本、defmt 或二进制**数据，文本流同时能识别并解码 `esp-println` 的 defmt 帧；
 - 多通道时每行带 `[channel-name]` 前缀；可选择 `--rtt-up-channels`、`--rtt-channel-mode`、`--rtt-down-channel`、`--scan-region`；
 - `--target-output-file` 可以把指定通道重定向到文件；
 - `--list-rtt` 只列出通道然后退出；
@@ -2725,8 +2744,8 @@ DAP 的 RTT 是“按窗口轮询”的：
 `probe-rs serve` 暴露 RPC 后，RTT 不再是“工具内直读”，而是由 server 持有 `RttClient`：
 
 - `RttEvent::Discovered` 告知通道配置；
-- `RttEvent::Output { channel, data }` 传递数据；
-- `probe-rs run`、DAP、`cargo-embed` 和第三方客户端都可以通过 `poll_up`/`send_down` 访问同一会话；
+- `RttEvent::Output { channel, bytes }` 传递数据；
+- RPC 服务端暴露 `create_rtt_client`、`write_rtt_down`、`get_rtt_channels`、`clear_rtt_control_block`、`poll_rtt_up`、`clean_up_rtt` 六个接口；客户端通过 `SessionInterface` 的 `poll_rtt_up` / `send_to_rtt` 接入；其中 `write_rtt_down` 支持 `timeout_ms` 参数（上限 5s、每 1ms 重试）以应对目标 down 缓冲暂满的情况（当前 CLI/DAP 传 `0`，`cargo-embed` 则在客户端每 100ms 重试）；
 - 同一个 session 可以由 RTT UI 与 GDB stub 共享（GDB 自己不读 RTT，但可以通过 RPC 共存）；
 - 远程模式还支持把 `RttConfig`、扫描区域等配置通过 RPC 下发。
 
@@ -2752,7 +2771,7 @@ RPC 层把“谁在轮询 RTT”集中到 server，避免多个前端各自维�
 | --- | --- | --- |
 | ARM Cortex-M | `BKPT 0xAB` | DebugMonitor/调试停止，`BreakpointCause::Semihosting` |
 | ARMv7-A/R | `SVC #0x123456`（ARM）/`SVC #0xAB`（Thumb） | SVC 向量，`check_for_semihosting` 按 `LR-4` 指令匹配 |
-| ARMv7-A/R | `HLT #0xF000`（ARM）/`HLT #64`（Thumb） | UNDEF 向量；`catch_hlt` 控制是否按半主机处理 |
+| ARMv7-A/R | `HLT #0xF000`（ARM）/`HLT #0x3C`（Thumb，`0xBABC`） | UNDEF 向量；`catch_hlt` 控制是否按半主机处理 |
 | RISC-V | 三条指令：`slli x0,x0,0x1f`、`ebreak`、`srai x0,x0,7` | 在 ebreak 处停止，匹配三指令序列 |
 | Xtensa | 窄 `break` 指令（OpenOCD 兼容编码） | break 停止，`check_for_semihosting` 识别 |
 
@@ -2778,12 +2797,12 @@ ARMv7-A/R 同时支持 SVC 和 HLT 两种机制：HLT 不占用 SVC，适合 bar
 | `SYS_EXIT` / `SYS_EXIT_EXTENDED` | 退出并带成功/失败码 |
 | 其他 | `SemihostingCommand::Unknown` |
 
-参数块通过“参数寄存器指向两个 u32：地址 + 长度”的方式传递，`Buffer` 负责读取并防止越界。常量限制：
+不同系统调用的参数块格式并不相同：`SYS_OPEN`/`SYS_WRITE`/`SYS_READ`/`SYS_SEEK`/`SYS_RENAME` 等通过 `param::<N>()` 从目标内存读取 1–4 个 `u32` 参数字，而 `Buffer`（`[addr, len]`）用于 `SYS_GET_CMDLINE` 及 `UnknownCommandDetails::get_buffer()`。为防止恶意或失控目标耗尽主机内存，`semihosting.rs` 设定了明确的长度上限：
 
-- 单次 `SYS_READ`/`SYS_WRITE` 最多 64 KiB（目标可重复调用处理剩余部分）；
-- 路径最多 4 KiB；
-- 字符串最多 64 KiB；
-- 缓冲区最多 16 MiB。
+- `MAX_TRANSFER_LEN = 64 KiB`：单次 `SYS_READ`/`SYS_WRITE` 最多传输 64 KiB（返回短读写，由目标循环处理剩余部分）；
+- `MAX_PATH_LEN = 4 KiB`：打开路径上限（`OpenRequest::path_is_too_long()`）；
+- `MAX_STRING_LEN = 64 KiB`：`SYS_WRITE0` 字符串上限；
+- `MAX_BUFFER_LEN = 16 MiB`：`Buffer` 通用缓冲区上限。
 
 `SYS_EXIT` 的 parameter 为 `0x20026` 表示成功；其他值表示失败原因。`SYS_EXIT_EXTENDED` 读取 `[reason, subcode]`，`0x20026 + 0` 为成功，否则分别记录 exit status/subcode。
 
@@ -2796,18 +2815,16 @@ probe-rs-tools 的 `MonitorEventHandler::handle_halt`：
 3. `GetCommandLine` 在普通 monitor 中只警告“不支持”，并让目标继续（embedded-test 另行处理）；
 4. `Time` 写当前时间，`Errno` 直接忽略；
 5. `Unknown` 警告并继续；
-6. `SemihostingFileManager::can_handle` 的 Open/Close/Write/WriteConsole/Read/Seek/FileLength/Remove/Rename 交给文件管理器；
+6. `SemihostingFileManager::can_handle` 接管 Open/Close/Write/WriteConsole/Read/Seek/FileLength（注：`Remove` 和 `Rename` 虽被匹配，但当前**尚未实现**——仅记录 warning 并保留目标返回状态 `-1`，目录安全校验也依赖半主机不执行重命名/链接）；
 7. 其他命令返回 `HaltReason::Breakpoint(Semihosting(...))`，让上层决定。
 
-`SemihostingFileManager` 的能力：
+`SemihostingFileManager` 的能力与安全加固（`semihosting.rs` + `semihosting_mappings.rs`）：
 
 - `:tt` 以 `w` 打开映射到 stdout，以 `a` 打开映射到 stderr；其他模式只警告；
-- 普通文件按 `target=host` 映射打开；
-- 目标路径可以是前缀目录、正则表达式或精确文件名；
-- 主机目标可以是文件、TCP、Unix socket（Unix 平台）；
-- 目录映射使用 `open_beneath`，目标路径必须留在映射根目录内；
-- 目标发送的文本不被信任：不解释 scheme、不拼接 `..`、正则捕获也做安全校验；
-- 没有映射的文件不会默认落到主机当前目录。
+- 普通文件按 `target=host` 映射打开；目标路径可以是精确文件名、前缀目录或 `^regex$` 正则；主机目标可以是文件、`tcp:host:port` 或 `unix:/path`（其中 `tcp:`/`unix:` 流只允许精确映射，不允许前缀或带捕获组的正则）；
+- 正则映射禁止使用 `$0`（整段未清洗路径），且在首个捕获组前必须存在字面目录前缀；
+- 目录映射经 `open_beneath` / `resolve_beneath` 校验：先规范化根目录 `root`，拒绝 `.`/`..`/根前缀等非正规路径分量，逐级检查符号链接（拒绝逃逸出 `root` 的符号链接或悬空链接），并在打开前后均拒绝非普通文件（目录、设备节点）；同时拦截 Windows 保留设备名（`CON`/`NUL`/`PRN`/`AUX`/`COM0-9`/`LPT0-9` 及尾部 `.`/空格）；
+- 没有显式映射的文件不会默认落到主机当前目录，远程 `probe-rs serve` 默认设为 `HostFiles::Deny`。
 
 处理完文件请求后，`RunLoop` 会把 core 重新 `run()`，目标从半主机调用处继续。半个服务器周期内可能出现多次 `GetCommandLine` 等请求，所以 `RunLoop` 在 core 停止时会立即重新轮询。
 
@@ -2858,7 +2875,7 @@ v1 由 `ElfReader` 直接解析符号，不依赖目标回复；v0 走半主机�
 - 测试模式下 `probe-rs run` 固定 `test_threads = Some(1)`，避免并行执行；
 - `embedded-test` 的测试列表/运行结果同时通过 semihosting 输出和 RTT 日志呈现。
 
-v1 测试模式不需要目标先返回列表，因此 `--list` 可以更快完成；v0 必须先启动目标并完成一轮 semihosting 协商。
+v1 测试模式不需要目标先返回列表，因此 `--list` 可以更快完成；v0 必须先启动目标并完成一轮 semihosting 协商。此外在 DAP 调试场景下，RPC 还提供 `test_kickoff` 辅助接口：运行目标直到命中 `SYS_GET_CMDLINE` 并自动注入 `run_addr <addr>`，便于在 IDE 中单步调试单个 `embedded-test` 用例。
 
 #### 8.7 常见坑
 
@@ -2987,18 +3004,21 @@ Zephyr 的状态类似：日志已经能解码，但线程/内核对象需要额
 
 ```text
 VSCode / probe-rs debug CLI
-        │  DAP JSON（stdio 或 TCP）
+        │  DAP JSON（stdio 或 TCP）或终端 REPL
         ▼
-DebugAdapter / ProtocolAdapter
+DebugAdapter / ProtocolAdapter（DapAdapter / CliAdapter / MockProtocolAdapter）
         │  请求分发、事件、REPL
         ▼
 SessionData（每个 core 一个 CoreData）
-  ├─ 栈帧/变量缓存
-  ├─ 断点、RTT、SVD 缓存
-  └─ Debugger/运行状态
+  ├─ 仅缓存元数据级 stack_frames 显示列表
+  ├─ 断点表、RTT 连接与 defmt 状态、REPL 命令
+  └─ Debugger / 运行状态
         │  RpcBackend
         ▼
-probe-rs RPC server（Session / Core）
+probe-rs RPC server（Session / Core + 每核 CoreDebugState）
+  ├─ DebugInfo（DWARF 解析与 FDE 索引）
+  ├─ VariableCache（Local / Static 惰性变量树）
+  └─ SvdVariableCache（SVD 外设树）
         │
         ▼
 探针 / 目标
@@ -3007,16 +3027,11 @@ probe-rs RPC server（Session / Core）
 几个关键事实：
 
 - `probe-rs dap-server` 是 DAP 后端；VSCode 扩展通过 stdio 或 TCP 启动它；
-- 即使本地运行，DAP 也通过 `RpcBackend` 访问目标，而不是直接持有 `probe_rs::Session`；
+- 即使本地运行，DAP 也通过 `RpcBackend` 访问目标，而不是直接持有 `probe_rs::Session`；真正的 `DebugInfo`、`VariableCache` 和 `SvdVariableCache` 全部驻留在 **RPC server 侧的 per-core `CoreDebugState`** 中，DAP 客户端的 `CoreData` 只保留元数据级栈帧展示缓存、断点、RTT 与 REPL 状态；
 - `probe-rs debug` 是“裸终端版的 DAP 客户端”：它复用同一个 `DebugAdapter`，但用 `CliAdapter` 代替 VSCode 的 JSON 传输；
 - 远程服务器模式（`remote_server_mode`）下，程序二进制、SVD、chip description 由客户端以 base64 上传，服务端物化到临时文件；DWARF 源路径按原样回传，由客户端负责解析。
 
-`ProtocolAdapter` 抽象了“请求来自哪里”。实际实现有：
-
-- `debug_adapter/protocol.rs`：DAP JSON 编解码；
-- `server/startup.rs`：stdio / TCP 启动；
-- `server/debugger.rs`：会话生命周期、请求循环、重启/终止；
-- `server/session_data.rs`：per-core 状态和 attach 流程。
+`ProtocolAdapter` 抽象了“请求来自哪里”，实际实现类型有三种：`DapAdapter` / `BoxedAdapter`（`debug_adapter/protocol.rs`，负责 DAP JSON 编解码）、`CliAdapter`（`cmd/debug.rs`，负责 `probe-rs debug` 终端交互）和 `MockProtocolAdapter`（`server/debugger.rs`，供单元测试使用）；外围则由 `server/startup.rs`（stdio/TCP 启动）、`server/debugger.rs`（会话生命周期与请求循环）和 `server/session_data.rs`（per-core 状态与 attach）串联。
 
 ##### 9.1.2 launch / attach 配置
 
@@ -3029,7 +3044,9 @@ probe-rs RPC server（Session / Core）
 | `connect_under_reset` | attach 时保持复位 |
 | `speed` / `wire_protocol` | 调试接口参数 |
 | `allow_erase_all` | 允许解锁时全片擦除 |
-| `remote_server_mode` | 远程 DAP，上传二进制/SVD/chip YAML |
+| `attach_timeout`（JSON `attachTimeout`） | 探针占用时的 attach 重试超时（秒，`f64`） |
+| `console_log_level` / `cwd` | 调试控制台日志级别与工作目录 |
+| `remote_server_mode` | 远程 DAP，配合 `chip_description_data` / `program_binary_data` / `svd_file_data`（base64 上传） |
 | `flashing_config` | 烧录前/后的行为 |
 | `core_configs` | per-core 配置：binary、SVD、RTT、异常捕获 |
 
@@ -3043,7 +3060,7 @@ probe-rs RPC server（Session / Core）
 `core_config`：
 
 - `core_index`、`program_binary`、`svd_file`；
-- `rtt_config`（`rttEnabled`、`rttChannelFormats`、`defaultConfig`）；
+- `rtt_config`（`rttEnabled`、`rttChannelFormats`、`default_config`——注意 `RttConfig` 未标 `camelCase`，`default_config` 在 JSON 中保持 snake_case）；
 - `catch_reset`、`catch_hardfault`、`catch_svc`、`catch_hlt`，默认都是 `true`。
 
 `attach` 请求不能用 flashing 相关选项（`flashing_enabled`、`halt_after_reset`、`full_chip_erase`、`restore_unwritten_bytes`），配置校验会直接拒绝。
@@ -3059,8 +3076,8 @@ probe-rs RPC server（Session / Core）
 - `disassemble`；
 - `instructionBreakpoints`；
 - stepping granularity；
-- completions；
-- ANSI styling。
+- completions 与 ANSI styling；
+- **自定义扩展**：自定义请求 `rttWindowOpened`（通知后端开始轮询某 RTT 通道），以及自定义事件 `probe-rs-show-message`、`probe-rs-rtt-channel-config`、`probe-rs-rtt-data`；此外对处于 `Sleeping` 状态的核，处理断点或检查类请求时会临时 halt 唤醒并在完成后自动恢复运行。
 
 明确**没有**：
 
@@ -3069,7 +3086,7 @@ probe-rs RPC server（Session / Core）
 - RTOS 任务线程（见 9.7）；
 - SVD 寄存器写入（adapter 里有 TODO，当前只读）。
 
-`disassemble` 使用 Capstone，支持 Thumb2/A32/A64/RISC-V（含压缩指令）；Xtensa 分支返回 `Unimplemented`。
+`disassemble` 使用 Capstone，支持 Thumb2/A32/A64/RV32（含压缩指令）；**Xtensa 与 RV64（`Xlen::X64`）**分支目前均返回 `Unimplemented`。
 
 ##### 9.1.4 单会话、单核的现状
 
@@ -3137,7 +3154,7 @@ GDB 端点和 core 的关系是：
 
 几个映射细节：
 
-- Cortex-M 的 FPU 寄存器在 probe-rs 里是 `s0-s31`，GDB 需要 `d0-d16`；代码用 `TwoWordRegister` 把两个相邻 s 寄存器拼成 d 寄存器；
+- Cortex-M 的 FPU 寄存器在 probe-rs 里是 `s0-s31`，GDB 需要 `d0-d15`（共 16 个双精度视图寄存器）；代码用 `TwoWordRegister` 按 `chunks(2)` 把每两个相邻 s 寄存器拼成一个 d 寄存器；
 - AArch32 的 R13/R14/R15 改名为 SP/LR/PC；
 - RISC-V 的 CSR 放在 `org.gnu.gdb.riscv.csr`；
 - Xtensa 的寄存器布局是 GDB 编译期约定的，不能仅靠 XML 任意组织；不能读的物理寄存器（`ar16-ar63` 在当前窗口外）用 `Unavailable` 占位；
@@ -3209,7 +3226,7 @@ GDB `load` 的过程：
 4. 遇到异常帧时，通过 `ExceptionInterface` 解析异常处理器的保存现场，把“异常处理帧”与“异常发生帧”接起来；
 5. 用 `(PC, SP)` 集合检测循环，避免坏 CFI 造成无限展开；
 6. 超过 `max_stack_frame_count` 时停止；
-7. 没有 DWARF 时，至少尝试利用 LR 推进一步；再没有信息就结束。
+7. 遇到不支持的 CFI 规则或缺少 DWARF（`DebugInfo::empty`）时，会回退到架构特定启发式展开（如 ARM LR/FP、RISC-V trap frame、Xtensa window save area）；若仍无信息则结束。
 
 异常处理实现按 core 区分：
 
@@ -3235,7 +3252,7 @@ GDB `load` 的过程：
 语言支持：
 
 - **C/C++**：整数、浮点、`_Bool`、char、位域；C++ 走同一套 C 处理，STL 容器没有专门展开；
-- **Rust**：整数/浮点/`bool`/`char`/`&str`；`Option`/`Result` 变体；切片和 `&str` 通过 `(data_ptr, length)` 读取；`heapless::Vec` 的已初始化前缀；`Pin`/`MaybeUninit`/`NonNull`/`UnsafeCell` 等 wrapper 的展开；async future 的环境变量提升；Rust 泛型/引用/数组/`dyn`/函数指针的类型解析；
+- **Rust**：整数/浮点/`bool`/`char`/`&str`；`Option`/`Result` 变体；切片和 `&str` 通过 `(data_ptr, length)` 读取；`heapless::Vec`（含内部 `MaybeUninit`）的已初始化前缀；通过 `WRAPPER_CHAINS` 扁平化 `Cell`、`SyncUnsafeCell`、`ManuallyDrop`、`MaybeDangling`、`Wrapping`、`NonZero`、`core::sync::atomic::Atomic*`、`portable_atomic::Atomic*`、`embassy_sync` 的 `SyncUnsafeCell` 以及 `vcell::VolatileCell`（其中 `VolatileCell` 会触发 `is_side_effecting` 保护，防止检查外设结构体时意外自动读寄存器，与 SVD 的 `restricted_read` 思路一致；`NonNull` 当前并未在 wrapper 展开表中）；`Pin<&mut {async_fn_env}>` 解包与 async future 环境变量提升；Rust 泛型/引用/数组/`dyn`/函数指针的类型解析；
 - **未知语言**：只能做最基本的类型/值渲染。
 
 `Rust` 语言实现还会压缩/美化类型名（去掉 crate/module 前缀、合并 turbofish），并做 Rust symbol demangle。
@@ -3292,7 +3309,7 @@ SVD 是 DAP 侧能力，配置在 `core_configs[].svd_file`：
 - `expand(true)` 和 `expand_properties(true)`：把 peripheral/device 的默认寄存器属性展开到寄存器；
 - `ignore_enums(true)`：枚举值暂不展开。
 
-解析结果存成 per-core 的 `SvdVariableCache`，不放进目标侧。
+解析结果存成 RPC server 侧 per-core `CoreDebugState` 中的 `SvdVariableCache`，不放进目标侧也不滞留在 DAP 客户端内存。
 
 ##### 9.4.2 树结构
 
@@ -3481,21 +3498,20 @@ ITM（32 个 stimulus port、timestamps、packet arbitration）
 | TMC | Trace Memory Controller；封装 ETF/ETB，用软件模式缓冲 trace |
 | SWO | Serial Wire Output，目标通过单根引脚输出 trace，探针接收 |
 
-SWO 有两种模式：UART 和 Manchester；`SwoConfig` 配置 `baud`、`tpiu_clk`、模式，以及 `tpiu_continuous_formatting`。UART 模式下数据速率受 baud 限制，且 ITM 到 SWO 之间缓冲很小，短时间内的大量 trace 可能溢出；TPIU 的并行 trace port 更宽更快，但需要额外引脚和逻辑分析仪，probe-rs 当前不读取该端口。
+SWO 有两种模式：UART 和 Manchester；`SwoConfig::new(tpiu_clk)` 默认采用 `SwoMode::Uart`、`baud = 1_000_000`、`tpiu_continuous_formatting = false`。UART 模式下数据速率受 baud 限制，且 ITM 到 SWO 之间缓冲很小，短时间内的大量 trace 可能溢出；TPIU 的并行 trace port 更宽更快，但需要额外引脚和逻辑分析仪，probe-rs 当前不读取该端口。
 
 ##### 10.1.2 probe-rs 的配置路径
 
-`Session::setup_tracing(core_index, TraceSink)` 做以下事情：
+`Session::setup_tracing(core_index, TraceSink)` 的实际执行顺序如下（`probe-rs/src/session.rs` → `architecture/arm/component/mod.rs`）：
 
-1. 在当前 core 上设置 DEMCR 的 `TRCENA` 位（`enable_tracing`）；
-2. 通过 ROM table 找 DWT/ITM/TPIU/SWO/TMC；
-3. `Dwt::enable()` + `enable_exception_trace()`：打开 DWT 和异常 trace，同时设置 CYCCNTENA/SYNCTAP；
-4. `Itm::unlock()` 写入解锁 key `0xC5ACCE55`，`tx_enable()` 设置 ITMENA/TSENA/SYNENA/TXENA/GTSFREQ/trace bus ID，并打开所有 32 个 stimulus port；
-5. 配置目标 sink：
-   - `TraceSink::Swo(config)`：如果有独立 SWO 组件，写 prescaler = `tpiu_clk / baud - 1`、引脚协议；否则退回到配置 TPIU（Cortex-M4 常见 SWO/TPIU 合并）；
-   - `TraceSink::Tpiu(config)`：配置 TPIU 为 serial wire 模式（port size=1、prescaler、protocol），可选 continuous formatting；
-   - `TraceSink::TraceMemory`：通过 TMC 进入 software FIFO 模式并清空 FIFO；
-6. 调用目标调试序列的 `trace_start` 钩子（例如 STM32H7 的 TraceFunnel 路由），再调用 `component::setup_tracing`。
+1. 在当前 core 上调用 `component::enable_tracing(&mut core)`，置位 `DEMCR.DWTENA`（`TRCENA`）；
+2. 通过 `get_arm_components(DpAddress::Default)` 从 ROM table 收集 DWT/ITM/TPIU/SWO/TMC；
+3. 若目标是 `TraceSink::Swo(cfg)` 或 `TraceSink::Tpiu(cfg)`，先调用探针接口 `interface.enable_swo(cfg)?`；
+4. 调用目标调试序列的 `sequence_handle.trace_start(interface, &components, &destination)?` 钩子（例如 STM32H7 的 TraceFunnel 路由与引脚时钟配置）；
+5. 调用 `component::setup_tracing(...)` 统一配置片上 CoreSight 组件：
+   - `Dwt::enable()` + `enable_exception_trace()`：打开 DWT 和异常 trace，同时设置 `CYCCNTENA`/`SYNCTAP`；
+   - `Itm::unlock()` 写入解锁 key `0xC5ACCE55`，`tx_enable()` 设置 `ITMENA`/`TSENA`/`SYNENA`/`TXENA`/`GTSFREQ`/trace bus ID，并打开全部 32 个 stimulus port；
+   - 按 sink 落地配置：`TraceSink::Swo(config)` 优先配置独立 SWO（prescaler = `tpiu_clk / baud - 1`、引脚协议），无独立 SWO 时退回配置 TPIU；`TraceSink::Tpiu(config)` 将 TPIU 配成 serial wire 模式（port size=1）；`TraceSink::TraceMemory` 通过 TMC 进入 software FIFO 模式并清空 FIFO。
 
 配置完成后：
 
@@ -3504,8 +3520,8 @@ SWO 有两种模式：UART 和 Manchester；`SwoConfig` 配置 `baud`、`tpiu_cl
   - `TraceMemory`：读 TMC FIFO，按 16 字节 frame 解复用，只保留 ATID 13 的 ITM 数据；
   - `Tpiu`：目前直接 panic（`Probe-rs does not yet support reading parallel trace ports`）；
 - `swo_reader()` 返回实现 `std::io::Read` 的读取器；
-- `add_swv_data_trace(unit, address)` 允许用 DWT comparator 追踪某个数据地址（库 API，CLI 未直接暴露）；
-- `disable_swv(core)` 清 DEMCR.TRCENA。
+- `add_swv_data_trace(unit, address)` 与 `remove_swv_data_trace(unit)` 允许用 DWT comparator 增删数据地址追踪（库 API，CLI 未直接暴露）；
+- `disable_swv(core)` 清 `DEMCR.DWTENA`。
 
 ##### 10.1.3 片上 trace memory（ETB/ETF）
 
@@ -3521,7 +3537,7 @@ ETB/ETF 的大小因芯片而异，通常只有 4 KiB 量级；它适合“短�
 
 ##### 10.1.4 SWO 输出与 CLI
 
-`probe-rs itm swo <duration> <clk> <baud>`：
+`probe-rs itm swo <duration> <clk> <baud>`（注意：这里的 `<duration>` 单位是**毫秒**，而 `probe-rs profile --duration` 的单位是**秒**）：
 
 1. `TraceSink::Swo(SwoConfig::new(clk).set_baud(baud))`；
 2. `itm::Decoder` 直接包 `SwoReader`，`ignore_eof=true`；
@@ -3568,7 +3584,7 @@ ETB/ETF 的大小因芯片而异，通常只有 4 KiB 量级；它适合“短�
 `flat` 的逻辑：
 
 1. 用 `addr2line::Loader` 从 ELF 建符号表；
-2. 持续采样 PC，存入 `HashMap<PC, count>`；
+2. 持续采样 PC，存入 `HashMap<u32, u64>`（当前以 32 位 PC 计数；其中 `flat itm <clk> <baud>` 会调用 `dwt.enable_pc_sampling()`，`cyctap=true, postpreset=0x3`）；
 3. 结束后按 count 排序，输出前 `--limit` 个；
 4. `--line-info` 额外打印文件和行号；
 5. 百分比以“总采样次数”为分母。
@@ -3607,8 +3623,8 @@ flat 的局限：
    - `halt(10ms)`；
    - DWARF 展开或 frame pointer 展开；
    - `run()`；
-   - 记录 callstack（root 在前，越往后越接近 main）和时间戳；
-4. 页面循环结束后，用 `fxprof` 生成 `probe-rs-profile.json.gz`；
+   - 记录 callstack（root 如 `Reset`/`main` 在前，越往后越接近当前执行的叶函数 PC）和时间戳；
+4. 采样循环结束后，用 `fxprof` 生成 `probe-rs-profile.json.gz`；
 5. 可用 `samply load probe-rs-profile.json.gz` 打开。
 
 DWARF 展开的细节：
@@ -3617,14 +3633,15 @@ DWARF 展开的细节：
 - 按 core type 选择 `ExceptionInterface`，处理异常帧；
 - 过滤 inline frame（inline 信息在符号化时补充）；
 - 最内层 PC 作为 `ProgramCounter`，调用者 PC 作为调整后的 return address；
-- 展开失败时记录空样本并继续，不中断整个 profile。
+- 展开失败时仅记录空样本并继续，不中断整个 profile（注意：该容错仅适用于 `naive-dwarf`；`naive-frame-pointer` 遇到展开错误会通过 `?` 直接中止采样）。
 
 frame pointer 展开的细节：
 
-- 支持 ARM A32/A64、RISC-V 32/64、Xtensa；
-- 从 frame pointer 指向的 frame record 读 `(caller_fp, return_address)`；
+- 支持 ARM `A32`/`Thumb2`/`A64`、RISC-V 32/64、Xtensa；
+- 从 frame pointer 指向的 frame record 读 `(caller_fp, return_address)`，按架构应用记录偏移（ARM32/ARM64 为 `0`、RISC-V 32 为 `-8`、RISC-V 64 / Xtensa 为 `-16`）；
 - 不同架构的字段顺序不同（Xtensa 是 `return_address, fp`）；
-- Xtensa 使用 SP 作为 frame record 的基点（`force-frame-pointers` 在 Xtensa 上可能不可靠）；
+- Xtensa 展开前会先调用 `core.spill_registers()`，再以 `SP` 为基点向上遍历（`force-frame-pointers` 在 Xtensa 上可能不可靠）；
+- 停止条件为 `fp == 0`、`last_fp >= fp`（非单调递增）或返回地址落入入口点范围（`entry_point_address_range`）；
 - 需要编译时保留 frame pointer，否则读出的是垃圾/提前结束。
 
 ##### 10.2.3 flat 与 callstack 的对比
@@ -3660,7 +3677,7 @@ frame pointer 展开的细节：
 - 数据用 `fastrand` 生成，读回逐 word 比较；失败时打印差异地址；
 - 执行前会 halt core，避免目标程序干扰。
 
-它回答的是“这个探针/速度/线材在这个芯片上能跑多少 MB/s”，不是“固件函数有多快”。高速度下的数据损坏、cable 问题、探针不支持的速度，都能通过这个命令暴露。
+它回答的是“这个探针/速度/线材在这个芯片上能跑多少 MB/s”，不是“固件函数有多快”。高速度下的数据损坏、cable 问题、探针不支持的速度，都能通过这个命令暴露。（注：`probe-rs benchmark` 是手动测速 CLI；CI 中的历史基准回归对比则由独立脚本 `smoke-tester/bench_report.py` 完成，基于 `bench.jsonl` 历史与 3×IQR 远端异常值门槛和 10% 退化阈值判断，详见第 14 章。）
 
 ##### 10.3.2 `probe-rs trace`
 
@@ -3762,7 +3779,7 @@ RTT 是“目标主动写、主机轮询”的内存通道，适合日志和交�
 - 当前最大缺口是 ETM 指令 trace、TPIU 并行 trace、RTOS 时间轴和连续多核同步采样；这些能力需要额外的解码器、协议和 OS 感知层。
 - 选工具的原则：看热点用 flat；看调用关系/火焰图用 callstack；看慢变量用 trace；测探针/线材用 benchmark；看 ITM 硬事件用 itm；高频日志优先 RTT + defmt/Zephyr。
 
-下一部分进入验证与质量：smoke-tester、target-gen 测试、CI 和目标覆盖率。
+下一部分进入工具与工程化：先看 CLI、multicall 外壳与工作流配置，再展开 RPC 远程调试、厂商插件以及测试与发布体系。
 
 ## 第四部分 工具与工程化
 
@@ -3817,7 +3834,7 @@ if let Some(args) = multicall_check(&args, "cargo-embed") {
 
 - 有 `--path` 时直接烧录给定文件；
 - 没有 `--path` 时用 `CargoOptions` 调用 Cargo 构建，并用 `build_artifact` 取产物；
-- `--target` 用于推断镜像指令集（`cargo_target`），配合 `attach_probe` 做兼容性检查；
+- `--target` 用于推断镜像指令集（`cargo_target`），最终传给 `cli::flash(..., image_instr_set)` 做镜像与目标芯片的指令集兼容性检查（`attach_probe` 本身只接收 `elf_meta = None`）；
 - 烧录后支持 `--reset-halt`；
 - 支持 `--work-dir`、Cargo 参数、探针/芯片参数、下载/格式选项；
 - 支持远程 `--host`/`--token`；
@@ -3847,24 +3864,24 @@ if let Some(args) = multicall_check(&args, "cargo-embed") {
 
 | 命令 | 用途 |
 | --- | --- |
-| `probe-rs run <ELF>` | 烧录、复位、流式输出 RTT/defmt/panic；可自动切换为 embedded-test |
-| `probe-rs download` | 只下载镜像 |
-| `probe-rs verify` | 校验目标内容 |
+| `probe-rs run <ELF>` | 烧录、复位、流式输出 RTT/defmt/Zephyr/串口/半主机（`--semihosting-file` 支持精确/前缀/`^regex$`/`tcp:`/`unix:`）；可自动切换为 embedded-test；固件退出码通过 `FirmwareExited` 直接透传 |
+| `probe-rs download` | 只下载镜像；原 `--dry-run` 与 `--reset` 已移除，改为 `--start`（仅在需要时复位启动），并新增 `--ram-chunk-size`、`--prefer-flash-algorithm`、`--preverify`、`--read-flasher-rtt` |
+| `probe-rs verify` | 校验目标内容，不匹配时以退出码 1 返回失败 |
 | `probe-rs erase` | 整片擦除 |
-| `probe-rs reset` | 复位目标 |
+| `probe-rs reset` | 复位目标，支持 `--method <pin\|core>`（未接复位线时 `pin` 报错） |
 | `probe-rs read` / `write` | 读写目标内存 |
 | `cargo flash` | Cargo 构建 + 烧录 |
 | `cargo embed` | Cargo 构建 + 烧录 + RTT/GDB/TUI |
 
-`run` 与 `download` 的区别：`run` 会建立监控循环、处理 RTT/半主机/测试协议，并在固件退出时返回；`download` 只做烧录，不进入运行监控。
+`run` 与 `download` 的区别：`run` 会建立监控循环、处理 RTT/半主机/测试协议，并在固件退出时返回（`--catch-reset`/`--catch-hardfault` 默认开启并已弃用，关闭需用 `--no-catch-*`）；`download` 只做烧录，不进入运行监控。
 
 ##### 11.2.2 调试
 
 | 命令 | 用途 |
 | --- | --- |
-| `probe-rs dap-server` | DAP 后端（VSCode 等） |
-| `probe-rs gdb` | GDB server |
-| `probe-rs debug` | 终端里的基础调试器，复用 DAP 适配器 |
+| `probe-rs dap-server` | DAP 后端（默认 stdio，传 `--port`/`--ip` 切多会话 TCP 模式，每个连接建独立 RPC 客户端；`--single-session` / `--vscode` 限制单会话） |
+| `probe-rs gdb` | GDB server（仅本地 RPC） |
+| `probe-rs debug` | 终端里的交互/脚本调试器，复用 DAP 适配器；支持 `--launch`、可重复的 `-c`/`--command <CMD>`（可非交互执行如 `-c quit`）、`--no-rtt`、`Ctrl-D` 在 `Debug Console>` 与 RTT 通道间切换 |
 | `probe-rs mi info/meta` | 机器可读 JSON，不是 GDB/MI |
 
 `probe-rs debug` 的“调试器”指的是请求/事件循环，不是完整的 IDE；复杂变量/断点体验仍以 DAP 前端为主。
@@ -3878,7 +3895,7 @@ if let Some(args) = multicall_check(&args, "cargo-embed") {
 | `probe-rs itm` | ITM trace（SWO 或片上 trace memory） |
 | `probe-rs profile` | flat/callstack 采样 |
 | `probe-rs benchmark` | 探针/链路吞吐 |
-| `probe-rs chip` / `info` / `list` | 目标/探针信息 |
+| `probe-rs chip` / `info` / `list` | 目标/探针信息；`info` 支持 `-v`/`--verbose`、`--target-sel <HEX>`（SWD multidrop）、`--scan-chain <IR_LEN,...>` 与 cJTAG 探测 |
 | `probe-rs complete` | shell 补全 |
 
 这些命令里，`trace`/`itm`/`benchmark`/`profile` 当前不是远程命令，需要本地探针访问；`attach`/`run`/`info` 等可以通过 RPC 远程执行。
@@ -4009,10 +4026,10 @@ preset 适合固化“芯片 + 探针 + 速度 + 常用参数”，避免每次�
 
 ##### 11.4.3 探针表
 
-`probes` 的 key 是 `DebugProbeSelector`（`VID:PID`、`VID:PID:serial`、`VID:PID-interface`）：
+`probes` 的 key 是 `DebugProbeSelector`（匹配特异性按 `VID:PID:serial` > `VID:PID-interface` > `VID:PID` 排序，`deny_unknown_fields` 并拒绝含大小写变体的重复 selector）：
 
 - `speed`：默认速度；
-- `protocol`：`swd`/`jtag`；
+- `protocol`：`swd`/`jtag`/`cjtag`（解析为 `WireProtocol`）；
 - `reset_line_connected`：是否接了 nRESET；
 - `driver`：CH347/FTDI 驱动专属配置（例如 FTDI 的 UART 通道选择）；
 - `serial`：目标串口的 baud/DTR/RTS/替代 USB 串口或 OS 设备名。
@@ -4023,8 +4040,8 @@ preset 适合固化“芯片 + 探针 + 速度 + 常用参数”，避免每次�
 
 `cargo-embed` 使用 `.embed.toml`/`Embed.toml`（及 `.local` 变体）和 figment profile：
 
-- 配置中包含 RTT、GDB、flashing、probe、chip、远程连接等；
-- 支持 `--config-file`、`--preset`；
+- 配置中包含 RTT、GDB、flashing、probe、chip、远程连接（`[<profile>.remote] host / token`）等；
+- 支持位置参数 `[config_profile]` 选择 `Embed.toml` 的 figment profile、`--config-file` 指定文件，并同时支持 `--preset` 加载 `.probe-rs.toml` 中的 CLI preset；
 - 与 `.probe-rs` 配置是两套格式/语义，迁移时需要注意。
 
 ##### 11.4.5 日志
@@ -4045,12 +4062,13 @@ preset 适合固化“芯片 + 探针 + 速度 + 常用参数”，避免每次�
 
 ##### 11.4.6 诊断报告
 
-`--report [PATH]` 是全局选项：
+`--report[=<PATH>]`（或 `-r[=<PATH>]`）是全局选项：
 
-- 不带路径时默认 `./report.zip`；
-- 只有在命令失败时才生成；
+- 传路径时**必须使用等号**（`require_equals = true`，如 `--report=./out.zip`），不带路径默认 `./report.zip`；
+- 只有在命令失败时才生成，但生成完成后 `compile_report` 会返回 `Ok(())`（进程退出码为 0，在脚本/CI 中需注意）；
 - 只对本地会话生成；远程错误直接返回，不打包报告；
-- 如果指定 `--report`，会自动启用日志文件。
+- 如果指定 `--report`，会自动启用日志文件；
+- `elf.elf` 仅在 `download`/`run`/`attach`/`verify` 四个子命令下附带。
 
 zip 内容：
 
@@ -4100,7 +4118,7 @@ log.txt     日志文件（如果有）
 - `complete`、`serve`；
 - `mi meta`（本地元数据）。
 
-`cargo-flash` 和 `cargo-embed` 有自己的 `--host`/`--token` 支持；`cargo-flash` 通过 RPC 完成构建产物上传与烧录，`cargo-embed` 通过远程配置使用 server。
+`cargo-flash` 自己支持 `--host`/`--token` 命令行参数（及环境变量 `PROBE_RS_REMOTE_HOST`/`PROBE_RS_REMOTE_TOKEN`）并通过 RPC 上传烧录产物；`cargo-embed` **没有** `--host`/`--token` CLI 参数，而是仅通过 `Embed.toml` 的 `[<profile>.remote]` 配置连接远程 server。
 
 ##### 11.5.3 本地与远程的差异点
 
@@ -4190,13 +4208,14 @@ topics! {
 }
 ```
 
-接口面大致分：
+接口面共 **69 个 endpoint**、1 个 `ToServer` topic（`CancelTopic`）与 5 个 `ToClient` topic，按路径大致分：
 
 - `probe/*`：列出/选择/attach 探针；
 - `cores/*`、`core/*`：halt/resume/status、寄存器、step、断点、vector catch、core dump、反汇编、semihosting；
 - `memory/*`：8/16/32/64 位读写和字节读写；
 - `flash/*`：创建 loader、加载区域、烧录、擦除、校验、启动；
-- `monitor`：运行循环、RTT/半主机/串口事件；
+- `create_rtt`、`rtt/*`：创建 RTT client、通道查询、轮询 up、写入 down、清理控制块与恢复模式（共 6 个接口）；
+- `serial/write` 与 `monitor`：目标串口写入、运行循环与 RTT/半主机/串口事件流；
 - `stack_trace/*`、`debug_state/*`：栈跟踪、变量、SVD、断点解析、调试信息加载；
 - `tests/*`：embedded-test 列表/运行/kickoff；
 - `temp_file/*`：远程文件上传；
@@ -4244,13 +4263,13 @@ topics! {
 | `SERVER_DEPTH` | 16 | server 请求通道深度 |
 | `CLIENT_TIMEOUT` | 30 s | WebSocket ping/读取超时 |
 
-客户端发送大文件时分块；server 用 `Deframer` 处理任意 chunk 切分/合并，并检查前缀长度，超限则断开。WebSocket 连接期间每 1/3 超时时间 ping 一次，连续无响应会被断开。
+客户端发送大文件时分块；server 用 `Deframer` 处理任意 chunk 切分/合并，并检查前缀长度，超限则断开。WebSocket 连接期间每 1/3 超时时间 ping 一次（定时器采用 `MissedTickBehavior::Delay` 防止卡顿后突发 ping，并在 `biased; select!` 中优先处理读/ping），连续无响应会被断开；正常关闭时客户端经 `Closer` 发送 WebSocket close 帧（2 秒超时），便于服务端区分优雅退出与链路断开。
 
 ##### 12.1.4 错误与取消
 
 - endpoint 的返回类型是 `RpcResult<T>`，错误通常是字符串（`RpcError`），跨 RPC 后丢失强类型错误的具体 variant；
 - 大文件/长时间操作通过 blocking task 执行，避免阻塞 RPC 事件循环；
-- client 可以发送 outbound `cancel` topic；连接断开时 `RpcContext::drop` 会取消该连接的 token，从而释放 session 和 probe lease；
+- 客户端可向服务端发送 `TOPICS_IN_LIST`（`TopicDirection::ToServer`）中的 `CancelTopic`（路径 `"cancel"`）：服务端 `cancel_handler` 触发当前 `CancellationToken` 并用 `std::mem::take` 换入新 token 供后续请求使用；连接断开时 `RpcContext::drop` 同样会取消 token，释放 session 和 probe lease；
 - RPC 是“控制面 + 事件流”，不是通用 HTTP/REST；请求-响应与订阅 topic 的模型更适合调试器。
 
 #### 12.2 传输层
@@ -4325,7 +4344,7 @@ probe-rs serve
 - `users: Vec<ServerUser>`；
 - `address`（默认 `0.0.0.0`）；
 - `port`（默认 `3000`）；
-- `cycle_power`（部分 Linux 测试台用，调用 `pwr::power_enable`）。
+- `cycle_power`（仅 Linux 测试台支持，调用 `util/pwr.rs` 的 `pwr::power_enable` 通过 sysfs USB hub port `disable` 文件上电，最多重试 5 次/20s，非 Linux 平台报错）。
 
 `ServerUser`：
 
@@ -4335,7 +4354,7 @@ probe-rs serve
 
 启动时：
 
-- 没有用户只警告，不拒绝启动；
+- 没有用户只打印 warning，仍继续启动——但结果是**所有 WebSocket 登录都会失败**（`/` 状态页和 Unix socket 模式不受影响）；
 - 创建 `ProbeBroker` 并传入 probe table；
 - TCP 或 Unix socket；
 - 状态页 `/` 显示已连接探针和版本。
@@ -4344,7 +4363,7 @@ probe-rs serve
 
 WebSocket 认证：
 
-1. server 生成 64 字节随机 challenge，Base64 编码放在 `Probe-Rs-Challenge`；
+1. server 用非密码学 PRNG（`fastrand::fill(&mut [0; 64])`）生成 64 字节 challenge，Base64 编码放在 `Probe-Rs-Challenge`；
 2. 客户端发送 `SHA-512(challenge + token)`；
 3. server 遍历配置的 users，比较哈希；
 4. 命中后记录 `User <name> connected`，创建 `RpcApp`。
@@ -4352,7 +4371,7 @@ WebSocket 认证：
 特点/限制：
 
 - 没有用户名请求，token 直接决定用户；
-- challenge 用来防重放，不是 TLS 证书；
+- challenge 仅防重放，并非密码学安全随机源，也不是 TLS 证书；
 - token 在配置中以明文保存；
 - server 本身不加密通道；
 - 认证失败只记录 warning 并关闭；
@@ -4382,9 +4401,9 @@ enum ProbeAccess {
 - 以 `DebugProbeSelector` 为 key；
 - 每个 lane 有 `occupied` 标志和 FIFO waiter 队列；
 - `acquire` 返回 `ProbeLease`；
-- `ProbeLease::drop` 把探针交给下一个 waiter 或释放；
-- waiter 的 future 被 drop 时会从队列移除；
-- 没有内置超时；调用方通过 `open_with_retry` 的 `wait_for_probe` 设置等待上限；
+- `ProbeLease::drop` 把探针交给下一个 waiter 或释放；`SessionEntry` 按字段声明顺序先 drop `session` 和 `_target_serial`，最后才 drop `_lease`，确保物理探针与串口彻底关闭后再移交下一位等待者；
+- `WaitGuard` 防止取消竞态：若 waiter 的 future 刚好在 `release()` 将其出队并发出授权之后被 drop，`WaitGuard::drop` 检测到 `!queued` 会立刻回补 `broker.release()`，避免该 lane 永久死锁；
+- 没有内置超时；调用方通过 `open_with_retry` 的 `wait_for_probe` 分别限制 lease 等待与重试循环上限（遇到 `!probe_may_become_available(err)` 的硬错误会立即快速失败，不空等超时）；
 - 不同 selector 的探针互不阻塞。
 
 `open_with_retry` 的流程：
@@ -4453,8 +4472,8 @@ server 为每个 WebSocket/Unix 连接创建独立的 `RpcApp`：
 1. `resolve_upload(path)` 规范化路径、读取整个文件、计算 SHA-256；
 2. 如果是本地/in-process 会话，返回原路径（仍然计算了内容哈希，但不创建远程临时文件；`upload_file` 另有本地快速路径，不读取文件）；
 3. 如果远程且缓存命中 `(canonical_path, content_hash)`，复用上次的远程路径；
-4. 否则调用 `CreateTempFile` 创建一个 server 临时文件；
-5. 以 512 KiB 分块调用 `AppendFile`；
+4. 否则调用 `CreateTempFileEndpoint`（路径 `"temp_file/new"`）创建一个 server 临时文件；
+5. 以 512 KiB 分块调用 `TempFileDataEndpoint`（路径 `"temp_file/append"`，`AppendFileRequest`）；
 6. 上传成功后把 `(path, hash) -> remote_path` 记入连接级 `UploadCache`；
 7. 失败不写缓存；后续重试会重新上传。
 
@@ -4489,7 +4508,7 @@ DAP 的使用场景：
 
 - 上传请求失败不会污染缓存；
 - schema 不兼容会在连接阶段直接失败；
-- server 侧 handler panic 会由 `RpcApp` 的 panic handler 捕获并转换成 RPC 错误（具体错误文本可能丢失类型）；
+- server 侧在 `spawn`-类型 endpoint（`attach`、`monitor`、`list_tests`、`run_test`、`reset_target`）中发生 handler panic 时，`spawn_fn` 通过 `AssertUnwindSafe(fut).catch_unwind()` 捕获并触发 `sp.handler_panicked`，随后 `RpcServer::run` 会**主动关闭整条 RPC 连接**（记录 `"A request handler panicked. Closing the connection."`），让客户端立刻收到连接断开/传输错误而非无限挂起，并**不会**发送常规 RPC 错误响应；
 - 连接断开时 `RpcContext::drop` 取消所有请求，释放 session/lease；
 - `ProbeInUse`/`TargetAttachFailed` 等 attach 错误会作为结构化 `AttachResult` 返回（有些错误跨 RPC 后成为字符串）。
 
@@ -4564,7 +4583,7 @@ CI job 使用自己的连接和 token，多个 job 需要不同探针才能并�
 
 ##### 13.1.1 插件注册
 
-`probe-rs-espressif::register_plugin()` 注册：
+`probe_rs_espressif::register_plugin()` 注册：
 
 ```rust
 plugin::Plugin {
@@ -4601,7 +4620,7 @@ EspUsbJtagFactory 打开的是芯片内置 USB JTAG（或 ESP-USB-Bridge）：
 
 - `set_speed` 目前是 TODO，没有真正配置分频；报告的速度是 `base_speed_khz / div_min`；
 - 不支持 SWD；
-- `target_reset` 走内部复位，不是外部 nRESET；
+- `target_reset()` 返回 `Err(DebugProbeError::NotImplemented)`；实际芯片内部复位由 `target_reset_assert()` / `target_reset_deassert()` 发送 `Command::Reset(srst)` 控制，而非外部 nRESET 引脚；
 - 设备枚举/协议实现只覆盖 ESP USB-JTAG 系列。
 
 ##### 13.1.3 IDF 镜像格式
@@ -4616,7 +4635,7 @@ idf / esp-idf / espidf
 
 | 字段 | 作用 |
 | --- | --- |
-| `bootloader` | 自定义 bootloader ELF |
+| `bootloader` | 自定义 bootloader 二进制镜像（`.bin`，传给 `IdfBootloaderFormat`，非 ELF） |
 | `partition_table` | 分区表 |
 | `target_app_partition` | 目标 app 分区 |
 | `flash_mode` | QIO/QOUT/DIO/DOUT |
@@ -4628,7 +4647,7 @@ idf / esp-idf / espidf
 2. 从 target 名解析 espflash 的 chip；
 3. 通过 `Flasher` 运行 FLM 的 vendor function `ChipRevision` 读取芯片 revision；
 4. 从 target memory map 的 NVM 区域推断 flash size；
-5. 读取 ELF，用 `espflash` 检查 IDF app descriptor / bootloader；
+5. 读取 ELF，先调用 `check_chip_compatibility_from_elf_metadata` 校验芯片元数据兼容性，再用 `espflash` 检查 IDF app descriptor / bootloader；
 6. 用 `espflash::image_format::idf::IdfBootloaderFormat` 生成 bootloader + partition table + app 的 flash segments；
 7. 通过 `flash_loader.add_data(addr, data)` 加入布局。
 
@@ -4648,7 +4667,7 @@ idf / esp-idf / espidf
 | `0x103` | RISC-V | set/clear 硬件断点（依据参数中的 breakpoint number/address） |
 | `0x116` | RISC-V/Xtensa | 读取 panic reason 缓冲区，转换成 `WriteConsole` 输出 |
 
-Xtensa 没有 `0x103`，因为 Xtensa 可以直接通过调试接口设置断点；它只处理 `0x116`。这些扩展让 IDF 的 panic/断点机制在 probe-rs 中可用，而不是把所有命令都当作未知半主机调用。
+Xtensa 没有 `0x103`，因为 Xtensa 目标 CPU 代码自身即可直接设置断点而无需通过半主机请求主机调试器；它只处理 `0x116`。这些扩展让 IDF 的 panic/断点机制在 probe-rs 中可用，而不是把所有命令都当作未知半主机调用。
 
 ##### 13.1.5 边界
 
@@ -4729,7 +4748,7 @@ SUBSYSTEM=="spi", KERNEL=="spidev*", SYMLINK+="spidev_swd%n"
 
 - 两个驱动都只做 SWD，不提供 JTAG；
 - GPIO 驱动没有硬件速度控制，spidev 的速度受 SPI 控制器和环境限制；
-- 二者都没有自动枚举真实板卡，必须显式 selector；
+- `LinuxGpiodFactory::list_probes()` 始终返回空，必须显式提供 selector；`LinuxSpidevSwdFactory::list_probes()` 只会自动枚举显式配置了 udev 规则的 `/dev/spidev_swd*` 符号链接，不会自动探测普通 `/dev/spidevX.Y`；
 - 这些探针在 server 端注册，远程客户端不能把 Linux 机器上的 GPIO/SPI 路径视为自己的设备；
 - 不提供厂商调试序列/目标描述，只是探针驱动。
 
@@ -4741,7 +4760,7 @@ SUBSYSTEM=="spi", KERNEL=="spidev*", SYMLINK+="spidev_swd%n"
 
 - 固件在 ELF 中嵌入日志字典（`CONFIG_LOG_DICTIONARY_DB_EMBED`）；
 - 或构建时生成 `log_dictionary.json`，由 `--zephyr-log-dictionary` 指定；
-- RTT 通道上输出 Zephyr 的日志帧；数据库记录 RTT channel（`rtt_channel()`，默认 0）。
+- RTT 通道上输出 Zephyr 的日志帧；数据库通过 `Database::rtt_channel()` 返回 `Option<u32>`（缺少 kconfig 时为 `None`，由 `probe-rs-tools` 在消费端默认回退到 `0`）；此外 `probe-rs-zephyr` 在 `Cargo.toml` 中不依赖 `probe-rs` 核心库。
 
 `Database` 从 ELF/JSON 读取字典；`Decoder` 处理字节流：
 
@@ -4788,14 +4807,14 @@ SUBSYSTEM=="spi", KERNEL=="spidev*", SYMLINK+="spidev_swd%n"
    println!("cargo:rustc-link-arg-bins=-Tprobe-rs.x");
    ```
 
-2. 在固件中写：
+2. 在固件中写（注意参数为字符串字面量，宏内部调用 `.as_bytes()`，传字节串 `b"..."` 会编译失败）：
 
    ```rust
-   probe_rs_meta::chip!(b"rp2040");
+   probe_rs_meta::chip!("rp2040");
    probe_rs_meta::timeout!(10);
    ```
 
-3. 每个宏用 `#[link_section]` + `#[used]` + `#[no_mangle]` 写入固定 section；`version` 由 crate 自动生成。
+3. 每个宏在 Rust 2024 edition 下用 `#[unsafe(link_section = ...)]` + `#[used]` + `#[unsafe(no_mangle)]` 写入固定 section；`version` 由 crate 自动生成。
 
 ##### 13.4.2 解析与消费
 
@@ -4805,7 +4824,7 @@ SUBSYSTEM=="spi", KERNEL=="spidev*", SYMLINK+="spidev_swd%n"
 | --- | --- |
 | `version` | `.probe-rs.version` 的 UTF-8 字节 |
 | `chip` | `.probe-rs.chip` 的 UTF-8 字节 |
-| `timeout` | `.probe-rs.timeout` 的 u32 LE |
+| `timeout` | `.probe-rs.timeout` 的 4 字节 u32 LE（解析存储为 `Option<u64>`） |
 
 `parse_metadata` 把 `ElfMetadata` 交给 `attach_probe`；`select_chip` 会用 ELF 中的 `chip` 选择目标：
 
@@ -4886,7 +4905,7 @@ probe-rs mi info    # {"chip":"..."}，自动识别芯片
 ##### 13.6.3 接入新厂商的路径
 
 1. **目标描述**：用 YAML/target-gen 生成 `ChipFamily`，包含芯片、core、memory map、FLM、检测方法；校验/格式化；
-2. **Vendor 实现**：实现 `Vendor` 的 `try_create_debug_sequence`、`try_detect_arm_chip`/`try_detect_riscv_chip`/`try_detect_xtensa_chip`、`try_detect_chip_from_probe` 等；
+2. **Vendor 实现**：实现 `Vendor` 的 `try_create_debug_sequence`、`try_create_arm_detection_sequence`/`try_identify_arm_chip`、`try_detect_arm_chip`/`try_detect_riscv_chip`/`try_detect_xtensa_chip`、`try_detect_chip_from_probe` 等；
 3. **调试序列**：实现 Arm/RISC-V/Xtensa 的 DebugSequence，处理 reset、halt、watchdog、trace funnel、semihosting 扩展、memory map 探测；
 4. **探针驱动**（如需要）：实现 `ProbeFactory`、`DebugProbe`，提供 SWD/JTAG/bitbang 能力、reset、serial；
 5. **镜像格式**（如需要）：实现 `ImageFormat`/`ImageLoader`；
@@ -5002,7 +5021,7 @@ cycle_power = true
 | 字段 | 作用 |
 | --- | --- |
 | `chip` | target 名 |
-| `probe_selector` | 探针 selector；未指定时要求只有一个探针 |
+| `probe_selector` | 探针 selector（在 DUT `.toml` 反序列化中为必填 `String`；内存态 `DutDefinition` 支持 `Option` 并在无 selector 时回退单探针） |
 | `probe_speed` | 可选，探针速度 |
 | `protocol` | 可选，SWD/JTAG |
 | `flash_test_binary` | 可选，用于烧录测试的 ELF |
@@ -5013,30 +5032,34 @@ cycle_power = true
 
 ##### 14.2.2 测试套件
 
-`smoke-tester` 用 `libtest_mimic` + `linkme` 的 `distributed_slice` 注册测试：
+`smoke-tester` 用 `libtest_mimic` + `linkme` 的 `distributed_slice` 注册测试，分为内置测试项、`SESSION_TESTS` 与 `CORE_TESTS`：
 
-Session 级：
+内置测试项（`smoke-tester/src/main.rs`）：
 
-- 探针列表可见/可访问；
-- 烧录（配置了 `flash_test_binary` 时）；
-- `benchmark_memory`（内存延迟/吞吐）。
+- `"List probe"`：探针列表可见/可访问；
+- `"Hard Reset"`：在 `reset_connected = true` 时测试硬复位与 `attach_under_reset`。
 
-Core 级：
+Session 级（`#[smoke_tester_macros::test(session)]`）：
 
-- 寄存器读（所有 core registers）；
-- 寄存器写 + 读回（跳过硬连线/会改变执行状态的寄存器）；
-- 内存访问：RAM 起止、8/32 位、非对齐、块读写校验；
-- 硬件断点：所有 comparator、覆盖、清除、超限报错；
-- stepping：ARM/RAM 可执行区，写入测试代码，验证 PC/寄存器/断点行为；
-- reset after step 等。
+- `test_flashing`：烧录（配置了 `flash_test_binary` 时）；
+- `benchmark_memory`：内存延迟/吞吐基准。
+
+Core 级（`#[smoke_tester_macros::test(core)]`）：
+
+- `test_register_read`：寄存器读（所有 core registers）；
+- `test_register_write`：寄存器写 + 读回（跳过硬连线/会改变执行状态的寄存器）；
+- `test_memory_access`：内存访问（RAM 起止、8/32 位、非对齐、块读写校验）；
+- `test_hw_breakpoints`：硬件断点（所有 comparator、覆盖、清除、超限报错）；
+- `test_stepping`：单步测试（仅 ARM，向可执行 RAM 写入测试指令并验证 PC/寄存器/断点）；
+- `test_reset_after_step`：单步后复位测试（仅 Cortex-M）。
 
 测试约束：
 
 - `Permissions::default().allow_erase_all()`，测试不关心原有 Flash；
 - 测试线程数固定为 1，避免探针/板卡争用；
 - 当前只取每个 DUT 的第一个 core（代码 TODO：多核支持不完善）；
-- stepping 只实现 ARM，其他架构 skip；
-- memory access 对某些已知问题（如 STM32H7 cache 问题）会 skip；
+- `test_stepping` 只覆盖 ARM、`test_reset_after_step` 只覆盖 Cortex-M，其他架构 skip；
+- `memory_access_skip_reason` 会专门在 `test_memory_access` 与 `benchmark_memory` 中跳过 `STM32H753ZI`（cache 已知问题）；
 - 硬件测试通过 nextest 的 `ci-hardware` profile 运行，默认的单元测试 profile 排除 `smoke_tester`。
 
 ##### 14.2.3 基准
@@ -5078,7 +5101,7 @@ Flash 基准：
 
 补充：
 
-- `rust-toolchain.toml` 当前是 1.99.1，`Cargo.toml` 的 MSRV 是 1.95；
+- `rust-toolchain.toml` 当前是 1.99.1，`Cargo.toml` 的 MSRV 是 1.95；仓库根目录的 `justfile` 亦提供了本地快捷目标（`all`、`clippy`、`fmt`、`check-fmt`、`check`、`test` 及执行 `cargo +1.95 check --all-features` 的 `msrv`）；
 - test 只在两个 OS 上跑（Linux/Windows），以覆盖路径处理；
 - HIL 不在主 CI 中；
 - changelog 检查是单独的 `changelog.yml`，在 PR 上运行 `cargo xtask check-changelog --pr ...`；
@@ -5125,7 +5148,7 @@ CI：
 - 非 release PR 必须有新增片段，或被标记 `changelog:skip`；
 - 普通 PR 修改 `CHANGELOG.md` 会被拒绝；
 - release PR（`release` 标签）例外；
-- `cargo xtask check-changelog --pr <number>` 还会根据提交/PR 信息标注作者与 PR 号。
+- `cargo xtask check-changelog --pr <number>` 负责校验 PR 片段格式并打印预览；真正通过 `git blame` + GitHub API 补齐 `(#pr) by @author` 并写入 `CHANGELOG.md` 的是发布阶段执行的 `cargo xtask assemble-changelog`。
 
 ##### 14.4.2 xtask 命令
 
@@ -5153,7 +5176,7 @@ CI：
    - `cargo release publish` 发布 crates.io；
    - `cargo release tag` 签名 tag；
    - push tag；
-   - 触发 `v-release.yml`；
+   - 通过 `gh workflow run v-release.yml --ref "$RELEASE_BRANCH" -f tag="v$VERSION"` 显式触发 `v-release.yml`（`dist-workspace.toml` 启用了 `dispatch-releases = true`，故 `v-release.yml` 仅响应 `workflow_dispatch`，而非直接由 tag push 触发）；
 4. `v-release.yml`（cargo-dist）：
    - 目标：`aarch64-apple-darwin`、`aarch64-unknown-linux-gnu`、`aarch64-pc-windows-msvc`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`；
    - 安装器：shell、PowerShell、Homebrew（tap `probe-rs/homebrew-probe-rs`）；
@@ -5178,7 +5201,7 @@ cargo semver-checks check-release -p probe-rs -p probe-rs-targets
 
 而 workspace 中的 Cargo 包名是 `probe-rs-target`（不是 `probe-rs-targets`）。这可能是命名不一致/笔误，需要在发布前确认；否则该检查可能失败，或漏掉目标 crate 的 semver 检查。
 
-另外，`probe-rs-meta` 不在 workspace members 中，也不在 release PR 的“released packages”列表里；它作为固件侧依赖有独立的版本/发布节奏。
+另外，`start-release.yml` 静态 PR 模板正文未列出 `probe-rs-espressif`、`probe-rs-linux`、`probe-rs-zephyr`（尽管 `cargo release` 会一并更新并发布它们）；`probe-rs-meta` 则不在 workspace members 中，作为固件侧依赖有独立的版本/发布节奏。
 
 #### 14.5 质量评估
 
@@ -5360,7 +5383,7 @@ OpenOCD 的优势是长期积累的配置生态：
 | 软件断点 | 无 | 无 | 通常有 |
 | 硬件观察点 | 无（DAP 未提供） | 无 | 通常有 |
 | RTOS 任务 | 无 | 无 | 通常有 |
-| 多核线程 | DAP 当前单核；GDB 按 core 分组 | 取决于 GDB/前端 | SMP/多 target 配置 |
+| 多核线程 | 当前单核 | 按 `core_type` 分组，同类型多核作为线程 | SMP/多 target 配置 |
 | 远程/共享 | 原生 RPC | 基于 RPC 的本地 stub | 以 GDB TCP 为主 |
 
 #### 15.5 RTT、半主机、defmt 的集成度
@@ -5426,7 +5449,7 @@ probe-rs 的 `Architecture` 只有 ARM/RISC-V/Xtensa；OpenOCD 生态覆盖 MIPS
 ##### 15.7.1 probe-rs
 
 - Rust 实现，`SwdBatch`/`JtagBatch`/`Operation` 批处理，减少探针往返；
-- RPC/DAP/GDB 都通过 RPC server，带来一定序列化/进程内/跨进程开销；
+- CLI 主流程、DAP、GDB 都通过 RPC server，带来一定序列化/进程内/跨进程开销（`benchmark`/`profile`/`trace`/`itm` 仍直接本地 attach，绕过 RPC）；
 - 0.32.0，仍处于 0.x 快速演进期，target coverage/功能迭代快；
 - 目标数据由 CMSIS-Pack 生成，Flash 算法是 FLM（黑盒）；
 - 测试/CI/HIL 体系较完整（第 14 章），但覆盖范围依赖自托管板卡。
@@ -5854,13 +5877,228 @@ RTT 不是生产遥测：
 - 采用路径应分阶段：烧录/RTT → DAP/SVD → CI/HIL → 安全/量产策略；迁移时保留 OpenOCD 回退，混用时严格串行探针。
 - 团队落地要固定版本/配置/目标 YAML、建立 HIL 与基准、明确调试口/RTT 规范、审查远程安全与许可证；把 RTT 当作研发基础设施，而不是产品运行时依赖。
 
-至此，从项目概览、核心库、调试/观测、工具/插件、测试/发布到风险和选型的主线已经完整串起来；后续的附录可以按前文索引补充 crate 清单、CLI 速查、探针/目标矩阵和关键源码位置。
+至此，从项目概览、核心库、调试/观测、工具/插件、测试/发布到风险和选型的主线已经完整串起来；下面的附录整理了基于源码核验的 crate 清单、CLI 命令速查、探针与目标支持矩阵、RTT 协议与配置参数、关键源码索引及版本基线。
 
 ## 附录
 
-- A. crate 清单：包名、版本、职责、依赖关系
-- B. CLI 命令速查
-- C. 探针与目标支持矩阵
-- D. RTT 参数与配置速查
-- E. 关键源码索引：按主题列出文件与行号
-- F. 参考链接与版本基线
+### 附录 A：crate 清单与依赖关系
+
+Workspace 根 `Cargo.toml` 统一设定 `version = "0.32.0"`、`edition = "2024"`、`license = "MIT OR Apache-2.0"`、`rust-version = "1.95"`（含 14 个 workspace 成员 + 1 个独立固件侧 crate `probe-rs-meta`，`exclude = ["probe-rs/tests/gpio-hal-blinky"]`）。
+
+| 目录 | Cargo 包名 | 版本 | Publish | Features（默认 / 可选） | 内部 workspace 依赖 | 职责与核心外部依赖 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `probe-rs` | `probe-rs` | `0.32.0` | yes | 默认：`builtin-targets`、`cmsisdap_v1`、`hidapi-basic-udev`、`builtin-formats`、`coredump`；可选：`flate2`、`test`、`object`、`hexdump` | `probe-rs-target`（含 build-dep `bincode`） | 核心库：探针驱动、ARM/RISC-V/Xtensa 架构、会话、烧录、RTT、半主机（`nusb`、`hidapi`、`serialport`、`object`、`bincode`、`jep106`、`zerocopy`、`rmp-serde`） |
+| `probe-rs-target` | `probe-rs-target` | `0.32.0` | yes | 可选：`bincode` | — | 目标 YAML/bincode schema 与校验（`serde`、`indexmap`、`jep106`、`base64`、`yaml_serde`） |
+| `probe-rs-debug` | `probe-rs-debug` | `0.32.0` | yes | — | `probe-rs`、`probe-rs-target` | DWARF 解析、栈展开、异常帧、惰性变量树与 Rust/C 渲染、stepping（`gimli`、`addr2line`、`object`、`typed-path`） |
+| `probe-rs-tools` | `probe-rs-tools` | `0.32.0` | yes | 默认：`remote`、`cmsisdap_v1` | `probe-rs`（`default-features=false`）、`probe-rs-debug`、`probe-rs-target`、`probe-rs-espressif`、`probe-rs-zephyr`、`probe-rs-mi`、`probe-rs-rpc`（`clap`）、`probe-rs-rpc-client`；Linux 加 `probe-rs-linux` | `probe-rs` 主二进制 + `cargo-flash`/`cargo-embed` multicall、DAP、GDB（`gdbstub =0.7.8`）、RPC server（`axum`/`postcard-rpc`）、`defmt-decoder`、`capstone`、`svd-parser`、`ratatui`、`fxprof-processed-profile`、`espflash` |
+| `probe-rs-rpc` | `probe-rs-rpc` | `0.1.0` | yes | 可选：`clap`、`remote`（`shared-version = false`） | — | RPC 线协议类型、69 个 endpoint、6 个 topic、memory/WS/Unix 传输（`postcard`、`postcard-rpc`、`postcard-schema`、`tokio`） |
+| `probe-rs-rpc-client` | `probe-rs-rpc-client` | `0.1.0` | yes | 可选：`remote`（`shared-version = false`） | `probe-rs-rpc` | 异步 RPC 客户端、schema 校验、SSH 隧道、SHA-256 上传缓存（`postcard-rpc`、`tokio`、`sha2`、`rustls`、`tokio-tungstenite`） |
+| `probe-rs-mi` | `probe-rs-mi` | `0.2.0` | yes | — | — | 机器可读 JSON schema（`info::BasicDeviceInfo`、`meta::Meta`；`semver`、`serde`） |
+| `probe-rs-espressif` | `probe-rs-espressif` | `0.32.0` | yes | — | `probe-rs`（`flate2`）、`probe-rs-target`（含 build-dep `bincode`） | Espressif 全栈插件：13 个目标、12 个序列、ESP USB-JTAG、IDF loader（`espflash 4.7`、`nusb`、`bincode`） |
+| `probe-rs-linux` | `probe-rs-linux` | `0.32.0` | yes | — | `probe-rs` | Linux GPIO bit-bang 与 spidev SWD 探针插件（`gpiocdev 0.8`、`spidev 0.7`；非 Linux 为 no-op） |
+| `probe-rs-zephyr` | `probe-rs-zephyr` | `0.32.0` | yes | — | — | Zephyr 字典日志解码库（`object`、`serde_json`、`flate2`、`base64`） |
+| `target-gen` | `target-gen` | `0.32.0` | yes | — | `probe-rs`、`probe-rs-espressif`、`probe-rs-target` | CMSIS-Pack / Keil `index.pidx` / FLM ELF 到目标 YAML 的生成、测试与格式化工具（`cmsis-pack`、`goblin`、`zip`、`reqwest`、`yaml-edit`） |
+| `smoke-tester` | `smoke_tester` | `0.32.0` | **no** | — | `probe-rs`、`probe-rs-espressif`、`smoke_tester_macros` | HIL 硬件测试与内存/烧录基准框架（`libtest-mimic`、`linkme`、`toml`、`nusb`） |
+| `smoke-tester-macros` | `smoke_tester_macros` | `0.32.0` | **no** | — | — | `#[test(core\|session)]` 过程宏，向 `linkme` 切片注册测试（`syn 3`、`quote`、`proc-macro2`） |
+| `xtask` | `xtask` | `0.32.0` | **no** | — | — | 维护自动化：PR 检索、changelog 校验与组装、release 触发、DAP schema 代码生成（`xshell`、`clap`、`regex`、`schemafy_lib`） |
+| `probe-rs-meta` *(独立 crate)* | `probe-rs-meta` | `0.1.0` | yes | —（零依赖、`#![no_std]`） | — | 固件侧 ELF `.probe-rs.{version,chip,timeout}` 注入宏与 `probe-rs.x` 链接脚本 |
+
+---
+
+### 附录 B：CLI 命令速查
+
+#### B.1 全局选项（`probe-rs [GLOBAL_OPTS] <SUBCOMMAND>`）
+
+| 选项 | 环境变量 | 默认值 / 说明 |
+| --- | --- | --- |
+| `--log-file <PATH>` | — | 输出 JSON 日志到指定文件（覆盖 `--log-to-folder`） |
+| `--log-to-folder` | — | 输出日志到应用数据目录，自动保留最近 20 个 `.log` 文件 |
+| `-r, --report[=<PATH>]` | — | 传路径须用 `=`（`require_equals = true`），默认 `./report.zip`；仅本地失败时生成并返回退出码 0 |
+| `--host <URL>` *(`remote`)* | `PROBE_RS_REMOTE_HOST` | 远程 server：`ws://`、`wss://`、`ssh://`、`socket://` |
+| `--token <TOKEN>` *(`remote`)* | `PROBE_RS_REMOTE_TOKEN` | 远程 WebSocket / SSH 认证令牌 |
+| `--preset <NAME>` | `PROBE_RS_CONFIG_PRESET` | 加载 `.probe-rs.*` 中 `[presets.<NAME>]`（未指定且存在 `default` 时自动应用） |
+
+#### B.2 共享选项组
+
+- **`ProbeOptions`**：`--chip` (`PROBE_RS_CHIP`)、`--chip-description-path` (`PROBE_RS_CHIP_DESCRIPTION_PATH`)、`--protocol <swd|jtag|cjtag>` (`PROBE_RS_PROTOCOL`)、`--cycle-power` (`PROBE_RS_CYCLE_POWER`)、`--non-interactive` (`PROBE_RS_NON_INTERACTIVE`)、`--probe <SELECTOR>` (`PROBE_RS_PROBE`)、`--speed <kHz>` (`PROBE_RS_SPEED`)、`--connect-under-reset` (`PROBE_RS_CONNECT_UNDER_RESET`)、`--allow-erase-all` (`PROBE_RS_ALLOW_ERASE_ALL`)、`--attach-timeout <secs>` (`PROBE_RS_ATTACH_TIMEOUT`)。
+- **`BinaryDownloadOptions`**：`--disable-progressbars`、`--disable-double-buffering`、`--restore-unwritten`、`--flash-layout <file.svg>`、`--preverify`、`--verify`、`--chip-erase`、`--read-flasher-rtt`、`--prefer-flash-algorithm <a,b>` (`PROBE_RS_PREFER_FLASH_ALGO`)、`--ram-chunk-size <bytes>`。（原 `--dry-run` 已从 CLI 移除。）
+- **`FormatOptions`**：`--binary-format <target|bin|hex|elf|idf|uf2>`、`--base-address`、`--skip`、`--skip-section`、`--idf-{bootloader,partition-table,target-app-partition,flash-mode,flash-freq}`。
+- **`CoreOptions`**：`--core <usize>`（默认 `0`）。
+
+#### B.3 全部 21 个 `probe-rs` 子命令与 2 个 Cargo 外壳
+
+| 子命令 | 支持 `--host` 远程 | 关键参数与标志 | 用途 |
+| --- | --- | --- | --- |
+| `run` | 是 | `<PATH> [TEST_FILTER...]`、`Probe/Download/Format/MonitoringOptions`、`--no-catch-{reset,hardfault,svc,hlt}`、`--semihosting-file`、`--list`/`--exact`/`--ignored`/`--nocapture` | 烧录、运行并流式监控 RTT/defmt/Zephyr/串口/半主机；含 `.embedded_test` 时自动切测试模式 |
+| `attach` | 是 | `[PATH]`、`Probe/Format/MonitoringOptions`、`--no-catch-*` | 不烧录不复位，直接附着到运行中目标 |
+| `download` | 是 | `<PATH>`、`Probe/Download/FormatOptions`、`--start` *(无 `--reset`)* | 烧录 ELF/BIN/HEX/UF2/IDF 镜像 |
+| `verify` | 是 | `<PATH>`、`Probe/FormatOptions`、`--disable-progressbars`、`--read-flasher-rtt` | 校验目标 Flash 内容（不匹配返回退出码 1） |
+| `erase` | 是 | `ProbeOptions`、`--disable-progressbars`、`--read-flasher-rtt` | 擦除全部非易失存储 |
+| `reset` | 是 | `CoreOptions`、`ProbeOptions`、`--method <pin\|core>` | 通过复位线或调试接口复位目标 |
+| `read` | 是 | `<b8\|b16\|b32\|b64> <ADDR> <WORDS>`、`Core/ProbeOptions`、`-o/--output`、`-f/--format <ihex\|simple-hex\|hex-table\|binary>` | 读取目标内存（结束后恢复核运行） |
+| `write` | 是 | `<b8\|b16\|b32\|b64> <ADDR> <VALUES...>`、`Core/ProbeOptions` | 写入目标 RAM |
+| `list` | 是 | — | 列出已连接探针（标注无权限状态并给出 udev 等提示） |
+| `info` | 是 | `ProbeOptions`、`-v/--verbose`、`--target-sel <HEX>`、`--scan-chain <IR_LEN,...>` | 自动识别芯片或枚举 SWD/JTAG/cJTAG DP/AP/ROM/RISC-V DM |
+| `chip` | 是 | `list` \| `info <NAME>` | 查询内置芯片注册表与内存映射 |
+| `debug` | 是 | `[BINARY]`、`Core/Probe/DownloadOptions`、`--launch`、`-c/--command <CMD>`、`--no-rtt`、`--no-catch-*` | 交互/脚本化 CLI 调试器（复用 DAP 适配器） |
+| `dap-server` | 是 *(TCP 每连接独立 RPC)* | `--port <u16>`、`--ip <IP>`（默认 `127.0.0.1`）、`--single-session`（别名 `--vscode`） | MS-DAP 服务端（默认 stdio，传 `--port` 切 TCP） |
+| `gdb` | **否** *(仅本地 RPC)* | `[PATH] [GDB_ARGS...]`、`ProbeOptions`、`--gdb-connection-string`（默认 `localhost:1337`）、`--reset-halt`、`--gdb <BIN>` | GDB RSP server（可选自动拉起 GDB） |
+| `trace` | **否** | `<LOC>`、`Core/ProbeOptions` | 每 50ms 轮询单地址 `u32`，小端输出 `(time_ms, value)` |
+| `itm` | **否** | `Core/ProbeOptions`、`memory <CORECLK>` \| `swo <DURATION_MS> <CLK> <BAUD>` | 经 TMC/ETB 或 SWO 捕获并打印原始 ITM 包 |
+| `profile` | **否** | `run` 选项、`--flash`、`--reset`、`--duration <SECS>`、`flat [--line-info --core --limit] (naive\|pcsr\|itm <CLK> <BAUD>)` \| `callstack [--rate --cores --output-format firefox-profiler] (naive-dwarf\|naive-frame-pointer)` | 平面 PC 热点或调用栈火焰图采样（输出 `probe-rs-profile.json.gz`） |
+| `benchmark` | **否** | `ProbeOptions`、`--address <HEX>`、`--min-speed`、`--max-speed`、`--word-size <8\|32\|64>`、`--iterations`（默认 5） | 测量调试探针 RAM 读写带宽与校验稳定性 |
+| `complete` | **否** | `[--shell <SHELL>]`、`install [-m/--manual]` \| `probe-list <INPUT>` \| `chip-list <INPUT>` | 安装 shell 补全与动态探针/芯片补全 |
+| `mi` | `mi info` 是；`mi meta` **否** | `meta` \| `info [ProbeOptions]` | 输出机器可读 JSON（版本元数据或自动识别芯片名） |
+| `serve` *(`remote`)* | **否** *(本身为服务端)* | 由 `.probe-rs.*` 中 `[server]` 配置 | 启动 WebSocket / Unix socket 远程 RPC 服务 |
+| `cargo-flash` *(multicall)* | 是（`--host`/`--token`） | `--reset-halt`、`--log`、`--path`、`--work-dir`、`Cargo/Probe/Download/FormatOptions`、`--preset` | Cargo 构建并烧录（无交互监控） |
+| `cargo-embed` *(multicall)* | 仅 `Embed.toml` `[<profile>.remote]` | `[config_profile]`、`--config-file`、`--chip`、`--probe`、`--disable-progressbars`、`--work-dir`、`--path`、`CargoOptions`、`--preset` | Cargo 构建 + 烧录 + RTT TUI / GDB（历史兼容入口） |
+
+---
+
+### 附录 C：探针与目标支持矩阵
+
+#### C.1 15 个探针驱动能力总表（按 `DRIVERS` 注册顺序 + 3 个插件）
+
+| 驱动 (`ProbeFactory`) | 传输 | 线协议 | SWD / JTAG 层次 | ARM | RV | Xtensa | SWO | 目标电压 | TargetSerial | 硬件复位 | 备注 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Black Magic** (`BlackMagicProbeFactory`) | USB CDC-ACM 串口 / TCP | SWD、JTAG | `BitbangSwd` (+ ADIv5 加速) / `JtagProbe` | ✓ | ✓ | ✓ | ✗ (stub) | ✓ | ✗ | `target_reset` 未实现 | V0–V4 远程协议；TCP 经 `1d50:6018:host:port` |
+| **XDS110** (`Xds110Factory`) | USB bulk | SWD、JTAG、cJTAG (Long) | 原生 `SwdProbe` (`handles_wait`) / `JtagProbe` | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✓ | 排在 CMSIS-DAP 前避免被抢枚举；cJTAG Short 在 `attach` 拒绝 |
+| **CMSIS-DAP** (`CmsisDapFactory`) | USB HID (v1) / USB bulk (v2) / TCP | SWD、JTAG | 原生 `SwdProbe` (`handles_ap_pipeline`) / `JtagProbe` | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ | SWJ pins；TCP 用 `0000:0001:addr`（默认 `:4441`） |
+| **FTDI** (`FtdiProbeFactory`) | USB (MPSSE) | JTAG | `BitbangSwd` *(仅 SWJ 输出)* / `JtagProbe` | ✓ | ✓ | ✓ | ✗ | ✗ | ✓ (配置 UART) | ✓ (UART reset) | `FtdiConfig` (`uart`, `uart_reset`) |
+| **ST-Link** (`StLinkFactory`) | USB bulk | SWD、JTAG | 原生 `StlinkArmDebug` | ✓ | ✗ | ✗ | ✓ | ✓ | ✗ | ✓ | 固件高层 ARM/内存接口 |
+| **J-Link** (`JLinkFactory`) | USB bulk | SWD、JTAG、cJTAG (Long/Short) | `BitbangSwd` / `BitbangJtag` (USB bulk 打包) | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | RV/Xtensa 依赖探针 JTAG 能力 |
+| **WCH-Link** (`WchLinkFactory`) | USB bulk | JTAG *(名义)* | 专用 `WchLinkDtmBuilder` | ✗ | ✓ | ✗ | ✗ | ✗ | ✗ | ✓ (DMI 或 RST 引脚) | 仅 WCH RISC-V 芯片 |
+| **SiFli UART** (`SifliUartFactory`) | USB-UART 串口 | SWD *(名义)* | 原生 `SifliUartArmDebug` (UART `0x7E 0x79`) | ✓ | ✗ | ✗ | ✗ (stub) | ✗ | ✗ | 未实现 | 仅 SiFli 芯片，1 Mbps 串口协议 |
+| **Glasgow** (`GlasgowFactory`) | USB / TCP / Unix socket | SWD | 原生 `SwdProbe` (`handles_wait`) | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | COBS 帧 FPGA applet；不可自动枚举 |
+| **CH347** (`Ch347Factory`) | USB bulk | SWD、JTAG | 原生 `SwdProbe` (`handles_wait`/`ap_pipeline`) / `JtagProbe` | ✓ | ✓ (JTAG) | ✓ (JTAG) | ✗ | ✗ | ✗ | ✓ (`Ch347Config.reset_pin`) | SWD 禁用 overrun 检测 |
+| **XVC** (`XvcFactory`) | TCP (`0000:0000:addr`) | JTAG | `BitbangSwd` *(仅 SWJ 输出)* / `BitbangJtag` | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | 默认 `:2542`；不可自动枚举 |
+| **TI ICDI** (`IcdiFactory`) | USB | JTAG | 原生 `IcdiArmDebug` | ✓ | ✗ | ✗ | ✗ (stub) | ✗ | ✗ | ✓ | TI Stellaris / Tiva ICDI |
+| **ESP USB-JTAG** *(插件)* | USB | JTAG | `BitbangJtag` + `JtagChainAccess` | ✗ | ✓ | ✓ | ✗ | ✗ | ✓ (PID `0x1001`) | 仅 `assert`/`deassert` 内部复位 | `probe-rs-espressif` 注册 |
+| **Linux gpiod** *(插件)* | `/dev/gpiochipN` | SWD | `BitbangSwd` | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | 可选 `srst` | `probe-rs-linux`；不可自动枚举 |
+| **Linux spidev** *(插件)* | `/dev/spidevX.Y` | SWD | 原生 `SwdProbe` (SPI 批量) | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | `probe-rs-linux`；仅枚举 `/dev/spidev_swd*` |
+
+#### C.2 目标规模、架构分布与厂商扩展统计
+
+- **目标家族文件**：共 **278** 个（`probe-rs/targets/*.yaml` **265** 个 + `probe-rs-espressif/targets/*.yaml` **13** 个），另附加 **6** 个内置通用家族（`Generic ARMv6-M`、`Generic ARMv7-M`、`Generic ARMv7E-M`、`Generic ARMv8-M`、`Generic RISC-V`、`Generic RISC-V 64-bit`）。
+- **芯片变体总数**：全部 278 个 YAML 中共 **4,874** 个 `Chip` 变体。
+- **按 `CoreType` 统计的核实例分布（3 大架构、10 种 `CoreType`）**：
+
+| 架构 (`Architecture`) | `CoreType` | 目标库中的核实例数 | 备注 |
+| --- | --- | --- | --- |
+| ARM | `armv7em` | 2,089 | Cortex-M4 / M7 |
+| ARM | `armv6m` | 1,080 | Cortex-M0 / M0+ / M1 |
+| ARM | `armv8m` | 1,031 | Cortex-M23 / M33 / M35P / M55 / M85 |
+| ARM | `armv7m` | 806 | Cortex-M3 |
+| ARM | `armv8a` | 8 | AArch64 Cortex-A |
+| ARM | `armv7a` | 3 | AArch32 Cortex-A |
+| ARM | `armv7r` | 2 | Cortex-R |
+| RISC-V | `riscv` | 148 | RV32 / RV32E（含 ESP RISC-V、RP235x_riscv 等） |
+| RISC-V | `riscv64` | 2 | RV64 |
+| Xtensa | `xtensa` | 5 | ESP32 / ESP32-S2 / ESP32-S3 等 |
+
+- **已注册厂商（22 个内置 + 1 个插件）**：`amd`、`asrmicro`、`gigadevice`、`holtek`、`infineon`、`maxim`、`microchip`、`nordicsemi`、`nsing`、`nuclei`、`nxp`、`raspberrypi`、`renesas`、`sifive`、`sifli`、`silabs`、`st`、`ti`、`tridentiot`、`vorago`、`wch`、`whxy`，加插件 `Espressif`（12 个调试序列：3 Xtensa + 9 RISC-V）。
+- **声明式芯片自动识别方法（`ChipDetectionMethod`，12 种）**：`AtsamDsu`、`Espressif`、`NordicConfigId`、`NordicFicrInfo`、`InfineonXmcScu`、`InfineonPsocSiid`、`RenesasPnr`、`WchLink`、`NxpMcxa`、`Cw32Signature`、`TiIcepick`、`TiCfgAp`。
+- **特化烧录/校验/擦除厂商实现**：`DebugFlashSequence`（2：`Gd32H7xx`、`CC23xxCC27xx`）；`FlashCompare`（2：`McxMisrCompare`、`SaciCompare`）；`DebugEraseSequence`（5：`PsocC3`、`AtSAM`、`NrfDebugEraseSequence`、`MKL82`、`MscErase`）。
+
+---
+
+### 附录 D：RTT 参数与配置速查
+
+#### D.1 核心协议常量与控制块布局
+
+| 项 | 精确值 / 布局 | 源码位置 |
+| --- | --- | --- |
+| Magic (`Rtt::RTT_ID`) | `*b"SEGGER RTT\0\0\0\0\0\0"`（16 字节） | `probe-rs/src/rtt.rs:302` |
+| 控制块头 (`RttControlBlockHeaderInner`) | `id: [u8; 16]` + `max_up_channels: u32` + `max_down_channels: u32`（24 字节） | `probe-rs/src/rtt.rs:161-165` |
+| 通道数上限校验 | `max_up_channels <= 255`、`max_down_channels <= 255` | `probe-rs/src/rtt.rs:340` |
+| 通道描述符 (`RttChannelBufferInner<T>`) | `name_ptr: T`、`buffer_ptr: T`、`size: u32`、`write: u32`、`read: u32`、`flags: u32`（32 位核 24B；64 位核 32B） | `probe-rs/src/rtt/channel.rs:25-32` |
+| 可用环形缓冲容量 | `size_of_buffer - 1` | `probe-rs/src/rtt/channel.rs:18-20` |
+| 通道名最大读取长度 | 128 字节（NUL 结尾；无 NUL 则返回 `None`） | `probe-rs/src/rtt/channel.rs:600-631` |
+| `ChannelMode` (`flags & 0x3`) | `0 = NoBlockSkip`、`1 = NoBlockTrim`、`2 = BlockIfFull` | `probe-rs/src/rtt/channel.rs:641-656` |
+| `try_attach_to_rtt` 重试间隔 | `50ms` | `probe-rs/src/rtt.rs:669` |
+| `clear_control_block` 清零字节 | `Exact`：24B（32 位）/ 32B（64 位）；`Ranges`/`Ram`：仅 16B magic | `probe-rs/src/rtt.rs:513-524` |
+
+#### D.2 CLI (`probe-rs run` / `attach`)、DAP 与 `cargo-embed` 配置对照
+
+| 场景 | 关键参数 / 配置键 | 默认值与行为说明 |
+| --- | --- | --- |
+| **CLI `run`/`attach`** | `--scan-region <REGION>` | 默认查 ELF `_SEGGER_RTT` 符号；无符号时为空 `Ranges([])`（不扫描）；可选 `ram`、`<addr>`、`<start>..<end>` |
+| **CLI `run`/`attach`** | `--rtt-channel-mode <MODE>` | 默认 `block-if-full`；可选 `no-block-skip` / `no-block-trim` / `block-if-full`（`defmt` 通道未显式指定时强制 `BlockIfFull`） |
+| **CLI `run`/`attach`** | `--rtt-up-channels` / `--rtt-down-channel` / `--list-rtt` | 过滤显示 up 通道 / 默认交互 down 通道 `0` / 列出通道（5s 超时）后退出 |
+| **CLI `run`/`attach`** | `--log-format` / `--zephyr-log-dictionary` / `--target-output-file` / `--no-timestamps` / `--no-location` | defmt 格式（默认 `oneline`）、外部 Zephyr 字典、通道重定向 `[channel=]file`（支持 `rtt:`/`semihosting:`/`serial`） |
+| **DAP `coreConfigs[]`** | `rttEnabled`、`rttChannelFormats`、`default_config` *(注意 snake_case)* | `rttEnabled` 默认 `false`；无 `rttScanRegion`（仅用 ELF `_SEGGER_RTT`）；`RttChannelConfig` 含 `channelNumber`/`dataFormat` (`String`\|`BinaryLE`\|`Defmt`)/`mode`/`showTimestamps`(`true`)/`showLocation`(`false`)/`logFormat` |
+| **`cargo-embed`** | `.embed` / `Embed` / `.embed.local` / `Embed.local` (`[default.rtt]`) | `enabled = false`、`timeout = 3000` (ms)、`log_enabled = false`、`log_path = "./logs"`、`up_mode`、`up_channels[]`（含 `socket`）、`down_channels[]`、`tabs[]`；轮询 50ms、down flush 重试 100ms |
+| **服务端内部常量** | `MISSING_CONTROL_BLOCK_WARNING_DELAY` / `RttPoller` / `write_rtt_down` / DAP 轮询 | 缺失控制块提示延迟 `5s`；`RttPoller` 空闲轮询 `100ms`；`write_rtt_down` 重试上限 `5s`（步长 `1ms`）；DAP 轮询 `50ms`（运行）/ `100ms`（全核停止） |
+
+---
+
+### 附录 E：关键源码索引（按主题）
+
+*(所有路径相对于上游仓库根目录，行号基于附录 F 所列 commit `6e960bd9a`)*
+
+- **Workspace、构建与插件注册**
+  - 根配置与构建脚本：`Cargo.toml:1-44`、`probe-rs/Cargo.toml:23-41`、`probe-rs/build.rs:1-44`、`probe-rs-target/src/lib.rs:48-85`
+  - 核心库与插件入口：`probe-rs/src/lib.rs:72-112`、`probe-rs/src/plugin.rs:14-43`、`probe-rs-tools/src/bin/probe-rs/main.rs:349-353`
+- **探针、线协议与批处理（第 3 章）**
+  - `Probe` / `ProbeFactory` / `DebugProbe` / `DRIVERS` / `ResetLine` / `ProbeTransport`：`probe-rs/src/probe.rs:70-169, 342-375, 396-772, 1007-1121`
+  - SWD 两层栈：`probe-rs/src/probe/swd/mod.rs:28-233, 323-393`、`probe-rs/src/probe/swd/port.rs:25-191, 253-300`
+  - JTAG 与扫描链：`probe-rs/src/probe/jtag/mod.rs:40-93, 262-395`、`probe-rs/src/probe/jtag/chain.rs:27-46`
+  - 批处理与 `HandleBlock`：`probe-rs/src/probe/queue.rs:21-46, 126-398, 559-573`
+  - 选择器、枚举与目标串口：`probe-rs/src/probe/selector.rs:49-129`、`probe-rs/src/probe/list.rs:11-236`、`probe-rs/src/probe/target_serial.rs:25-294`
+  - cJTAG：`probe-rs/src/probe/jlink/cjtag.rs:1-100`、`probe-rs/src/probe/xds110/cjtag.rs:1-89`
+- **架构支持与调试序列（第 4 章）**
+  - ARM DP/AP/Transport/Memory/ROM：`probe-rs/src/architecture/arm/traits.rs:121-400`、`dp/mod.rs:15-160, 617-628`、`ap/mod.rs:24-120`、`ap/registers.rs:46-48`、`ap/v2/root_memory_interface.rs:16`、`communication_interface.rs:59-455`、`memory/adi_memory_interface.rs:25-65, 833-837`、`memory/romtable.rs:9, 845`、`sequences.rs:457-1282`
+  - RISC-V DTM/DM/序列：`probe-rs/src/architecture/riscv/dtm/mod.rs:14`、`communication_interface.rs:192-403`、`sequences.rs:18-76`
+  - Xtensa XDM/缓存/编码/序列：`probe-rs/src/architecture/xtensa/xdm.rs:196`、`mod.rs:61, 189-291`、`register_cache.rs:13-120`、`arch/instruction/mod.rs:7-106`、`sequences.rs:14`
+- **目标描述、注册表与 `target-gen`（第 5 章）**
+  - Schema 与校验：`probe-rs-target/src/chip_family.rs:17-547`、`chip.rs:86-210`、`flash_algorithm.rs:10-165`、`memory.rs:8-150`、`chip_detection.rs:12-48`
+  - Registry、Target 与 Vendor：`probe-rs/src/config/registry.rs:31-215, 433-458`、`target.rs:23-251`、`vendor/mod.rs:53-167, 381`
+  - `target-gen`：`target-gen/src/main.rs:22`、`fetch.rs:7`、`generate.rs:72-320`、`parser.rs:75`、`commands/elf.rs:22-250`
+- **烧录子系统（第 6 章）**
+  - 流水线与布局：`probe-rs/src/flashing/loader.rs:26, 627-703, 1087-1680`、`builder.rs:103-300`、`download.rs:33-200`、`progress.rs:155-200`
+  - FLM 与执行器：`probe-rs/src/flashing/flash_algorithm.rs:17-425`、`flasher.rs:163-260, 848-1005`、`host_sequence.rs:49`、`host_flasher.rs:24-80`
+  - 校验链与编码：`probe-rs/src/flashing/compare/mod.rs:266-295`、`compare/blank_check.rs:25-50`、`compare/signature.rs:100`、`encoder.rs:44`、`vector_table.rs:14-39`
+- **会话、内核、内存与 CoreDump（第 7 章）**
+  - 会话与权限：`probe-rs/src/session.rs:58-740, 921-943, 1032-1255`、`probe-rs/src/probe.rs:440-550`
+  - 内核、状态、寄存器与内存：`probe-rs/src/core.rs:32-465, 694`、`core/core_state.rs:20-374`、`core/core_status.rs:5-85`、`core/registers.rs:13-495`、`memory/mod.rs:30-381, 523-560`、`memory_port.rs:16-50`、`core/dump.rs:141-250`
+- **RTT、半主机与 `embedded-test`（第 8 章）**
+  - 核心 RTT & 半主机：`probe-rs/src/rtt.rs:84-680`、`rtt/channel.rs:11-656`、`semihosting.rs:11-760`
+  - 工具链监控、安全映射与测试：`probe-rs-tools/src/bin/probe-rs/util/rtt/client.rs:13-290`、`rpc/functions/rtt_client.rs:15-185`、`rpc/functions/monitor.rs:187-360`、`rpc/functions/test.rs:40-330`、`rpc/utils/semihosting.rs:30-480`、`rpc/utils/semihosting_mappings.rs:14-265`
+- **DAP、GDB 与 `probe-rs-debug`（第 9 章）**
+  - DAP 与服务端状态：`probe-rs-tools/src/bin/probe-rs/cmd/dap_server/server/{configuration.rs,debugger.rs,core_data.rs,session_data.rs,debug_rtt.rs}`、`debug_adapter/{protocol.rs,dap/adapter.rs,dap/request_helpers.rs}`、`rpc/{debug_state.rs,svd.rs,functions/debug_vars.rs}`
+  - GDB stub：`probe-rs-tools/src/bin/probe-rs/cmd/gdb_server/{mod.rs,stub.rs,target/mod.rs,target/breakpoints.rs,target/flash.rs,target/desc/data.rs}`
+  - DWARF 调试库：`probe-rs-debug/src/{debug_info.rs,debug_info/unwind.rs,exception_handling.rs,variable.rs,variable_cache.rs,debug_step.rs,language/rust/mod.rs,language/rust/simplify_types.rs}`
+- **追踪、性能分析与 CLI（第 10–11 章）**
+  - ITM / SWO / TMC / Profile / Benchmark / Trace：`probe-rs/src/session.rs:1040-1103`、`architecture/arm/swo/mod.rs:11-203`、`architecture/arm/component/{mod.rs,dwt.rs,itm.rs,swo.rs,tpiu.rs,tmc.rs}`、`probe-rs-tools/src/bin/probe-rs/cmd/{itm.rs,profile.rs,profile/flat.rs,profile/callstack.rs,profile/callstack/frame_pointer.rs,benchmark.rs,trace.rs}`
+  - CLI、配置、日志与报告：`probe-rs-tools/src/bin/probe-rs/{main.rs,report.rs,util/logging.rs,util/probe_config.rs,util/common_options.rs,util/cli/mod.rs}`、`probe-rs-tools/src/bin/{cargo-flash.rs,cargo-embed.rs}`
+- **RPC 与远程调试（第 12 章）**
+  - 协议与客户端：`probe-rs-rpc/src/{endpoints.rs,transport/mod.rs,transport/websocket.rs,transport/unix.rs}`、`probe-rs-rpc-client/src/{lib.rs,schema.rs,ssh.rs,upload_cache.rs}`
+  - 服务端、Broker 与电源控制：`probe-rs-tools/src/bin/probe-rs/{cmd/serve.rs,rpc/mod.rs,rpc/functions.rs,rpc/probe_broker.rs,rpc/functions/probe.rs,util/pwr.rs}`
+- **插件、测试、CI 与发布（第 13–14 章）**
+  - 平台/厂商/工具 crate：`probe-rs-espressif/src/{lib.rs,espusbjtag/mod.rs,image_format.rs,sequences/esp.rs}`、`probe-rs-linux/src/{lib.rs,linuxgpiod/mod.rs,linuxspidevswd/mod.rs}`、`probe-rs-zephyr/src/log/{mod.rs,db.rs}`、`probe-rs-meta/src/lib.rs`、`probe-rs-mi/src/{info.rs,meta.rs}`
+  - 测试与发布：`probe-rs/src/probe/fake_probe.rs`、`probe-rs/tests/flash_dry_run.rs`、`.config/nextest.toml`、`smoke-tester/src/{main.rs,dut_definition.rs,tests.rs,bench.rs}`、`smoke-tester/bench_report.py`、`xtask/src/main.rs`、`justfile`、`deny.toml`、`dist-workspace.toml`、`.github/workflows/{ci.yml,smoketest.yml,start-release.yml,release_crates.yml,v-release.yml}`
+
+---
+
+### 附录 F：参考链接与版本基线
+
+#### F.1 本文源码核验基线
+
+| 项 | 值 |
+| --- | --- |
+| 上游 Git Commit | `6e960bd9aaeae12330427b34e72a43c589670dc8`（`v0.32.0-435-g6e960bd9a`，`"Feed nRF91 WDT while running flash algos (#4755)"`） |
+| Workspace 版本 | `0.32.0`（独立版本：`probe-rs-mi` `0.2.0`、`probe-rs-rpc` `0.1.0`、`probe-rs-rpc-client` `0.1.0`、独立 crate `probe-rs-meta` `0.1.0`） |
+| Rust 工具链 | Edition `2024`；MSRV `1.95`（`Cargo.toml`）；CI/开发固定工具链 `1.99.1`（`rust-toolchain.toml`，含 `thumbv7m-none-eabi`） |
+| 许可证 | `MIT OR Apache-2.0` |
+| 目标与驱动基数 | 265 + 13 = 278 目标家族 YAML（4,874 变体）+ 6 通用家族；12 内置探针 + 3 插件探针；365 个未组装 changelog 片段 |
+
+#### F.2 官方与规范参考链接
+
+- probe-rs 仓库：<https://github.com/probe-rs/probe-rs>
+- 官网与文档：<https://probe.rs>（安装指南：<https://probe.rs/docs/getting-started/installation>、调试器文档：<https://probe.rs/docs/tools/debugger>）
+- Rust API 文档：<https://docs.rs/probe-rs/>
+- Homebrew Tap：<https://github.com/probe-rs/homebrew-probe-rs>
+- Matrix 社区：<https://matrix.to/#/#probe-rs:matrix.org>
+- Microsoft Debug Adapter Protocol (DAP) 规范：<https://microsoft.github.io/debug-adapter-protocol/>
+- ARM Debug Interface Architecture Specification (ADIv5.2, IHI0031F)：<https://developer.arm.com/documentation/ihi0031/f/>
+- 本知识库相关笔记：[嵌入式IDE可观测性](embedded-ide-observability.md)、[JTAG调试基础](jtag-debugging-basics.md)、[Arm外部调试](arm/arm-external-debugging.md)、[Armv7-M Trace解析](arm/armv7-m-trace.md)、[RISC-V外部调试](risc-v/risc-v-external-debugging.md)、[DWARF 5 调试信息与实践](dwarf-debug-info-and-practice.md)、[LLDB解析](lldb.md)、[Codelldb解析](codelldb.md)
