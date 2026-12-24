@@ -531,6 +531,35 @@ D6/D7 是“读语义”的工具：A7 的每条操作都用这套伪代码写�
 
 三个容易忽略的点：D3 的废弃特性每条都可能咬人；A7 用 “Armv7E-M” 标注 DSP 指令、用 `V` 前缀标 FP 指令；32 位 Thumb 指令是两个半字，反汇编器与断点设置都依赖这个规则（§3.2 已展开）。
 
+## 10. Clang / LLD 交叉编译视角（实测摘录）
+
+结合 Clang/LLD 23 面向 Cortex-M4F（`--target=thumbv7em-none-eabihf -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard`）的实测，以下三条工具链行为与本篇指令集和系统模型直接对应：
+
+1. **硬浮点 FMA 与 `-fno-math-errno`**：调用 `__builtin_fmaf` / `fmaf` 时，若未指定 `-fno-math-errno`，Clang 为维护 `errno` 会保守生成 `bl fmaf` 库调用；开启 `-fno-math-errno` 后直接下沉为单条硬件指令 `vfma.f32`，并与 Thumb-2 `IT` 条件块紧凑配合：
+   ```asm
+   vfma.f32      s2, s0, s1
+   subs          r2, #3
+   cmp           r0, #0
+   it            gt
+   addgt         r2, r1, #5
+   vmov          s0, r2
+   vcvt.f32.s32  s0, s0
+   vadd.f32      s0, s2, s0
+   bx            lr
+   ```
+2. **嵌入式链接脚本 Flash LMA vs RAM VMA**：经 `ld.lld -T stm32.ld` 链接裸机镜像后，`llvm-readelf -S -l` 可观测到入口点最低位 `bit[0]=1`（如 `0x08000019`，标识 Thumb 状态）、`.isr_vector` 固定于 Flash 起点 `0x08000000`，而 `.data` 的运行地址 `VMA = 0x20000000`（RAM）与加载地址 `LMA = 0x0800xxxx`（Flash）严格分离，由 `Reset_Handler` 启动时搬运。
+3. **ROPI / RWPI 位置无关固件编码（`-fropi -frwpi`）**：无需 GOT 即可支持固件热补丁或独立加载——只读常量表经 `movw/movt` + `add r1, pc` 实现 PC 相对寻址（ROPI），读写数据经 `(sbrel)` 相对静态基址寄存器 **`r9`** 寻址（RWPI）：
+   ```asm
+   movw    r1, :lower16:(k_ro_table-(.LPC0_0+4))   @ ROPI: PC 相对定位只读表
+   movt    r1, :upper16:(k_ro_table-(.LPC0_0+4))
+   .LPC0_0:
+   add     r1, pc
+   ldr.w   r0, [r1, r0, lsl #2]
+   movw    r1, :lower16:g_rw_state(sbrel)          @ RWPI: 相对静态基址 r9 寻址
+   movt    r1, :upper16:g_rw_state(sbrel)
+   ldr.w   r2, [r9, r1]
+   ```
+
 # 相关文档
 
 - [Arm 外部调试](arm-external-debugging.md) — 调试架构与内核寄存器：`DHCSR`/`DCRSR` 的停机与取寄存器、FPB/DWT 的断点与观察点，最终都落在本篇的 `BKPT`、`LDR`/`STR` 与异常入口指令上。

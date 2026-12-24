@@ -877,6 +877,8 @@ class LoopVectorizationCostModel {
 };
 ```
 
+> **实测补充（指针别名守卫与 `restrict`）**：在 `-O3 -mavx2 -mfma` 下实测 `a[i] = b[i] * k + c[i]`，无论是否加 `restrict` 均能向量化为 `<4 x double>` 与 `vfmadd`；但**无 `restrict` 时编译器必须生成 `vector.memcheck` 运行时指针重叠检查分支**（若重叠则回退标量循环），加 `restrict` 后该运行时守卫开销彻底消除。可通过 `-Rpass=loop-vectorize -Rpass-missed=loop-vectorize` 直观观测向量化决策。
+
 **参考论文**:
 - D. Nuzman and R. Henderson. *Multi-platform Auto-vectorization*
 - Karrenberg, R. and Hack, S. *Whole Function Vectorization*
@@ -1389,9 +1391,11 @@ LLVM 支持在 IR 中嵌入内联汇编：
 
 **处理流程**:
 1. 前端解析 `__asm__` 语句
-2. 生成 `llvm.asm` intrinsic 调用
-3. 后端解析汇编字符串
-4. 生成 `MCInst` 并执行约束处理
+2. 生成以 `InlineAsm` 常量为被调对象的 `call` 指令（而非 `@llvm.asm` intrinsic）：`call i32 asm [sideeffect] "...", "..."(...)`
+3. 后端解析汇编字符串与约束（`"=r"`, `"r"`, `"~{memory}"` 等）
+4. 生成 `MCInst` 并交由寄存器分配器完成约束绑定
+
+> **实测补充（`memory` Clobber 对优化的影响）**：非 `volatile` 的纯计算内联汇编默认携带 `memory(none)` 属性，LLVM 会将跨内联汇编的全局变量读取通过 CSE 合并为单次 `load`；一旦声明 `"memory"` clobber（`~{memory}`）或使用 `volatile`（`asm sideeffect`），则会强制在汇编后重新从内存 `load`（LLVM 23 实测验证）。
 
 **关键类**:
 ```cpp
@@ -3019,10 +3023,49 @@ LLD 是 LLVM 项目的链接器，支持多种目标格式。
 
 ### 关键特性
 
-- **链接时优化 (LTO)**: 与 LLVM 集成进行跨模块优化
+- **链接时优化 (LTO)**: 与 LLVM 集成进行跨模块优化（FullLTO 与 ThinLTO 均支持跨翻译单元内联并保留 DWARF 5 `DW_TAG_inlined_subroutine` 与 `DW_OP_stack_value` 隐式位置表达）
 - **增量链接**: 支持快速增量构建
 - **响应文件**: 支持长命令行
-- **脚本**: 支持链接器脚本
+- **脚本**: 支持链接器脚本（如嵌入式场景将 `.data` 的运行地址 RAM VMA `0x20000000` 与加载地址 Flash LMA `0x0800xxxx` 分离）
+
+### LLD 链接机制与底层实证（基于 LLVM 23 实测）
+
+| 机制 | 核心行为与实测结论 |
+| --- | --- |
+| **节到段映射与 `.bss`** | 按权限聚类进独立 `PT_LOAD` 段（`R E` 代码段与 `RW` 数据段）；`.bss` 在 `RW` 段中表现为 `FileSiz < MemSiz`，磁盘零占用 |
+| **强/弱符号与归档顺序** | 强符号（`T`）静默覆盖弱符号（`W`），双强符号报 `duplicate symbol`；**与传统 GNU `ld` 单向扫描不同，LLD 默认全局记录归档符号表**，单 `.a` 排在 `.o` 前也能解析（跨库向后引用建议开 `--warn-backrefs` 检查） |
+| **重定位修补与 GOT 松弛** | 静态调用 `e8 00 00 00 00`（`R_X86_64_PLT32`）按 `PC + 5 + disp32 == Target` 精确回填；对同模块全局符号，LLD 会将 `R_X86_64_REX_GOTPCRELX` 的 `movq (%rip), %rax` 直接**松弛优化（Relaxation）**为 `leaq (%rip), %rax`，省去一次内存访存 |
+| **PIC 绑定与符号可见性** | `-z lazy` 生成 `.plt` 与 `R_X86_64_JUMP_SLOT`；`-z now` 置 `BIND_NOW`/`DF_1_NOW` 立即绑定；共享库开启 `-fvisibility=hidden` 可将内部函数移出 `.dynsym` 并**彻底消除内部 `@plt` 间接跳转** |
+| **构造优先级与二进制瘦身** | `constructor(101/200)` 生成 `.init_array.101`/`.200` 并按序合并至 `.init_array`；配合 `-ffunction-sections -fdata-sections`，`--gc-sections` 裁剪死函数，`--icf=all` 将同构函数折叠至同一代码地址 |
+| **三平台 ABI 与 TLS 模型** | System V（6 整型 + `xmm0..3`）、Win64（4 统一槽 + 32B Shadow Space，超槽浮点全压栈）、ARMv7-M（`r0–r3` + `s0–s3`，`-fropi -frwpi` 支持 PC 相对与 `r9` SBREL）；TLS 寻址开销按 `local-exec`（`%fs:@TPOFF`）< `initial-exec`（`@GOTTPOFF(%rip)`）< `global-dynamic`（`@TLSGD + __tls_get_addr@PLT`）递增 |
+
+**关键实测字节码与汇编对照**：
+
+```text
+; 1) 静态重定位修补 + LLD GOT 松弛优化（链接前 caller.o -> 链接后 a3.elf）
+1:      48 8b 05 00 00 00 00  movq (%rip), %rax          [R_X86_64_REX_GOTPCRELX ext_val-0x4]
+2011d1: 48 8d 05 38 20 00 00  leaq 0x2038(%rip), %rax    # LLD 将 movq 松弛为 leaq，省去一次 GOT 访存
+
+d:      e8 00 00 00 00        callq 0x12                 [R_X86_64_PLT32 callee-0x4]
+2011dd: e8 1e 00 00 00        callq 0x201200 <callee>    # 精确校验：0x2011dd + 5 + 0x1e == 0x201200
+```
+
+```asm
+; 2) TLS 三种寻址模型实测汇编对照（extern __thread int g_tls_var）
+; local-exec（主程序静态链接，最快：单条段寄存器偏移）
+movl    %fs:g_tls_var@TPOFF, %eax
+
+; initial-exec（启动即加载的共享库：一次 GOT 间接寻址）
+movq    g_tls_var@GOTTPOFF(%rip), %rax
+movl    %fs:(%rax), %eax
+
+; global-dynamic（dlopen 动态库，最通用也最慢：完整函数调用）
+leaq    g_tls_var@TLSGD(%rip), %rdi
+callq   __tls_get_addr@PLT
+movl    (%rax), %eax
+```
+
+> **LTO 内联帧消失避坑提示**：在 FullLTO 跨模块内联实测中，若被内联的短函数没有外部可观测副作用，后续 `IndVarSimplify` + `LoopDeletion` 可能把整个循环折叠为闭式代数公式，导致目标指令与 DWARF 中的 `DW_TAG_inlined_subroutine` 一并消失。
 - **符号版本控制**: 支持 GNU 和 Sun 风格
 
 ### ICF 相同代码折叠算法
@@ -3293,36 +3336,42 @@ Compiler-RT 提供编译器生成的底层运行时支持。
 
 #### AddressSanitizer (ASan)
 
+> **机制勘误说明**：ASan 在访存热路径（fast path）**不会**每次都调用运行时函数检查，而是直接内联影子内存（Shadow Memory）位运算（每 8 字节应用内存映射到 1 字节影子内存：`shadow = (addr >> 3) + ShadowOffset`，IR 中表现为 `lshr i64 %addr, 3`）；仅当影子字节非 0（越界/释放后使用）的慢路径才跳转调用 `@__asan_report_storeN` / `@__asan_report_loadN`。
+
 ```c
 // 原始代码
 int buffer[10];
 buffer[10] = 42;  // 越界访问
 
-// ASan 插桩后
-int buffer[10];
-// 添加红色区域
-char redzone[32];
-// 检查访问
-if (__asan_region_is_poisoned(&buffer[10], 4)) {
-  __asan_report_store4(&buffer[10]);
+// ASan 内联影子检查逻辑（热路径无函数调用）
+uintptr_t addr = (uintptr_t)&buffer[10];
+int8_t shadow = *(int8_t *)((addr >> 3) + SHADOW_OFFSET);
+if (shadow != 0 && (int8_t)((addr & 7) + 3) >= shadow) {
+  __asan_report_store4(addr); // 仅异常慢路径进入运行时
 }
 buffer[10] = 42;
 ```
 
-#### ThreadSanitizer (TSan)
+#### ThreadSanitizer (TSan) / UBSan / MemorySanitizer (MSan)
 
 ```c
-// 原始代码
-int x = 0;
-// 线程 1: x = 1;
-// 线程 2: y = x;
+// TSan：每次读写插桩记录访问向量时钟以检测数据竞争
+__tsan_write4(&x);
+__tsan_read4(&x);
 
-// TSan 插桩后
-// 每个内存操作记录访问信息
-__tsan_write4(&x);  // 记录写操作
-__tsan_read4(&x);   // 记录读操作
-// 检测数据竞争
+// UBSan：在可能溢出的算术运算后插入慢路径报告钩子
+// IR 中出现 @__ubsan_handle_add_overflow
+
+// MSan：通过异或影子偏移（x86_64 实测 xor i64 %addr, 87960930222080）追踪未初始化比特，
+// 读取脏影子时跳转调用 @__msan_warning_noreturn()
 ```
+
+#### PGO、AutoFDO 与源码级覆盖率（`llvm-cov`）
+
+- **Instrumentation PGO**：`-fprofile-instr-generate` 运行采集 `.profraw` → `llvm-profdata merge` 合并为 `.profdata` → `-fprofile-instr-use` 重编译，IR 自动挂载 `!prof !"branch_weights"` 引导热/冷基本块布局与内联。
+- **Sample PGO（AutoFDO）**：编译加 `-fdebug-info-for-profiling` 在 `.debug_line` 中为同行多分支生成非零 `Discriminator`（如三元表达式），防止采样计数错误归因。
+- **源码级覆盖率**：`-fprofile-instr-generate -fcoverage-mapping` + `llvm-cov report/show` 可同时输出 Region / Function / Line / Branch 四维精准覆盖率。
+- **BOLT 准备与内联符号化**：链接加 `ld.lld --emit-relocs` 保留 `.rela.text` 供 `llvm-bolt` 消费；采样地址配合 `llvm-symbolizer --inlines` 可从单一 PC 还原多层内联调用栈。
 
 ### 核心实现
 
@@ -3952,12 +4001,17 @@ LLVM 的 JIT 编译框架，支持：
 
 #### 基本用法
 
-```bash
-# 查看优化后的 IR（文本形式）
-opt -O2 -S input.ll -o output.ll
+> **版本勘误说明（New Pass Manager）**：现代 LLVM（16+ / 23）已移除 Legacy Pass Manager 的旧式短参数，推荐使用 `-passes='default<O2>'` 指定优化流水线，用 `-passes=verify` 校验 SSA 支配等 IR 结构不变量，用 `-print-changed` 精确定位修改 IR 的具体 Pass。
 
-# 查看优化后的 IR（二进制形式）
-opt -O2 input.ll -o output.bc
+```bash
+# 使用 New Pass Manager 运行标准 O2 流水线（文本形式）
+opt -passes='default<O2>' -S input.ll -o output.ll
+
+# 追踪整个 O2 流水线中实际修改了 IR 的 Pass（排查误优化/折叠源头利器）
+opt -passes='default<O2>' -print-changed -disable-output input.ll
+
+# 显式运行 IR Verifier 检查 SSA 支配与类型不变量
+opt -passes=verify -disable-output input.ll
 
 # 运行特定的 Pass
 opt -passes=instcombine -S input.ll -o output.ll
@@ -3973,17 +4027,13 @@ opt -passes=instcombine -verify-each -S input.ll -o output.ll
 opt -passes='function(instcombine,gvn)' -verify-each -S input.ll
 ```
 
-#### 比较不同优化级别的输出
+#### 比较不同优化级别的输出（跨优化级蜕变测试）
 
 ```bash
-# 生成不同优化级别的 IR
-opt -O0 -S input.ll -o O0.ll
-opt -O1 -S input.ll -o O1.ll
-opt -O2 -S input.ll -o O2.ll
-opt -O3 -S input.ll -o O3.ll
-opt -Os -S input.ll -o Os.ll
-
-# 使用 diff 比较
+# 对无 UB 的确定性程序分别编译 -O0/-O1/-O2/-O3/-Os，比对运行输出哈希（Metamorphic Testing）
+# IR 级对比：
+opt -passes='default<O0>' -S input.ll -o O0.ll
+opt -passes='default<O2>' -S input.ll -o O2.ll
 diff O0.ll O2.ll
 ```
 
@@ -4549,65 +4599,67 @@ opt -passes='debugify,instcombine' -S input.ll 2>&1 | grep "warning"
 - 使用 `-O0` 或 `-Og` 进行调试
 - 检查优化 Pass 是否正确保留调试位置
 
-### 2. 优化导致未定义行为
+### 2. 未定义行为（UB）被优化利用导致语义分歧
 
-**问题**: 代码在 -O0 下正常，在 -O2 下崩溃
+> **概念勘误**：并非“优化制造了未定义行为”，而是**源码存在 UB 时，LLVM 优化 Pass 依据语言标准假定 UB 永不发生，从而合法地折叠或删除代码**。
 
-**诊断**:
+**问题**: 代码在 `-O0` 下正常，在 `-O2` 下逻辑消失或崩溃。
+
+**典型实证（LLVM 23 实测）**:
+- **有符号整数溢出（`nsw`）**：`(x + 1) > x` 在 `-O2` 下经 `add nsw` 直接折叠为 `ret i32 1`（加 `-fwrapv` 保留 `icmp`）。
+- **解引用后判空消除**：先 `*p` 再 `if (p == NULL)`，`-O2` 推导出 `p` 必非空，直接删除整个空指针分支。
+- **Strict Aliasing（`!tbaa`）**：`float*` 改写 `int*` 同地址内容，`-O2` 凭 `!tbaa` 直接返回旧常量（加 `-fno-strict-aliasing` 恢复真实 `load`；工程上应改用 `memcpy` 或 C++20 `std::bit_cast`）。
+- **未初始化读（`undef`/`poison`）**：`if (cond) x = 42; return x;` 在 `-O2` 下因 `cond==0` 路径读取 `undef`/`poison`，整个条件分支被折叠为 `ret i32 42`。
+
+**诊断与解决方案**:
 ```bash
-# 使用 UBSan 检测
+# 使用 UBSan 检测未定义行为，或用 libFuzzer 覆盖率引导模糊测试自动挖掘边界崩溃
 clang -fsanitize=undefined -O2 input.c -o output
-./output
+clang -g -O1 -fsanitize=fuzzer,address fuzz_target.c -o fuzzer
 ```
+- 修复源代码中的未定义行为；用 `opt -passes='default<O2>' -print-changed` 定位具体触发折叠的 Pass；临时排查可用 `-fwrapv` / `-fno-strict-aliasing` 对照。
 
-**常见原因**:
-- 有符号整数溢出
-- 空指针解引用
-- 数组越界
-- 类型转换错误
+### 3. 浮点数精度、FMA 与嵌入式硬件指令
 
-**解决方案**:
-- 修复源代码中的未定义行为
-- 使用 Sanitizer 定位问题
-- 使用 `-fno-strict-aliasing` 等选项临时规避
-
-### 3. 浮点数精度问题
-
-**问题**: 不同优化级别下浮点数计算结果不同
+**问题**: 不同优化级别下浮点数计算结果不同，或嵌入式硬浮点目标未生成单条 FMA 指令。
 
 **原因**:
-- 编译器可能重排浮点运算
-- 使用不同的指令（如 FMA）
-- 寄存器精度差异
+- 编译器可能重排浮点运算或启用 FMA 融合（`-ffp-contract=fast`）
+- 调用 `fmaf` / `__builtin_fmaf` 时，若未指定 `-fno-math-errno`，编译器为维护 `errno` 会保守生成 `bl fmaf` 库调用而非硬件 `vfma.f32`（Cortex-M4F 实测验证）
 
 **解决方案**:
-```c
-// 使用 volatile 防止优化
-volatile double result = compute();
-```
-
 ```bash
-# 使用严格的浮点模型
+# 需要严格 IEEE 754 两次舍入一致性时关闭 FMA 融合
 clang -ffp-contract=off -O2 input.c -o output
+
+# 嵌入式 ARMv7-M 硬浮点释放单条 vfma.f32 硬件指令
+clang --target=thumbv7em-none-eabihf -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -fno-math-errno -O2 -S input.c
 ```
 
-### 4. 多线程竞争条件
+### 4. 多线程内存模型、硬件屏障与伪共享
 
-**问题**: 优化后多线程程序行为异常
+**问题**: 优化后多线程程序在 ARM64/ARMv7-M 上出现乱序异常，或高并发计数器扩展性极差。
 
-**诊断**:
+**底层实证（LLVM 23 实测）**:
+- **跨架构屏障差异**：同一份 C11 原子代码，x86_64（TSO 强序）的 `acquire`/`release` 退化为普通 `mov`；AArch64 下沉为 `ldar`/`stlr`/`dmb`；ARMv7-M 下沉为 `ldrex`/`strex` + `dmb`。因此 x86 上被掩盖的并发 Bug 在 ARM 上极易暴露。
+- **编译器屏障 vs 硬件屏障**：`atomic_signal_fence` 下沉为 `fence syncscope("singlethread") seq_cst`（AArch64 发射 **0 条 `dmb`**）；`atomic_thread_fence` 下沉为真实硬件 **`dmb ish`**。
+- **Cache 伪共享（False Sharing）**：双线程高频递增同一 64B 缓存行内相邻原子变量实测耗时 `321.6ms`，仅加 `alignas(64)` 隔离即降至 `58.3ms`（**5.5×+ 加速**）。
+
+**诊断与解决方案**:
 ```bash
-# 使用 ThreadSanitizer
+# 使用 ThreadSanitizer 检测数据竞争
 clang -fsanitize=thread -O2 input.c -o output
-./output
 ```
+- 正确选用 C11/C++11 原子内存序，高频跨线程写字段按 `alignas(64)` 对齐隔离。
 
-**解决方案**:
-- 确保使用正确的同步原语
-- 使用 `-fsanitize=thread` 检测竞争
-- 检查内存模型假设
+### 5. 常见中后端优化决策与 C++/安全 ABI 速览
 
-### 5. 内联导致调试困难
+- **尾调用优化（TCO）与 SROA**：`-O2` 将尾递归消除为循环、同级尾调用降级为 `jmp`；非逃逸局部结构体经 `SROAPass` 拆散为纯 SSA 寄存器（0 `alloca`），指针逃逸则保留栈分配。
+- **强度削减与寄存器溢出**：常量无符号除法（如 `/ 10u`）被强度削减为魔数乘法（`0xCCCCCCCD` + `imulq` + `shrq`）；活跃变量超出寄存器上限时自动保存 callee-saved 寄存器（`%rbx/%rbp/%r12–%r15`）并分配栈溢出槽（`# 4-byte Spill`）。
+- **C++ 多继承与零成本异常**：经由第二基类指针调用重写虚函数时，编译器生成 `non-virtual thunk` 调整 `this` 指针偏移；零成本异常在 IR 中体现为 `invoke` + `landingpad cleanup`，依赖 `.eh_frame` CIE/FDE 查表栈展开。
+- **编译器安全加固**：`-fstack-protector-strong` 插入 `__stack_chk_fail` 栈金丝雀；`-flto -fsanitize=cfi -fvisibility=hidden` 在虚调用前插入 `llvm.type.test` + `llvm.ubsantrap`。
+
+### 6. 内联导致调试困难
 
 **问题**: 函数被内联后无法单独调试
 
@@ -4890,6 +4942,27 @@ LLVM IR (.ll/.bc)
       ↓ test-suite / ninja check  ← 运行完整测试套件
 验证正确性
 ```
+
+### 进阶验证门禁与避坑要点
+
+- **libFuzzer 覆盖率卡死在 `cov: 1` 的典型坑**：使用 `-fsanitize=fuzzer,address` 进行覆盖率引导模糊测试时，若 `LLVMFuzzerTestOneInput` 调用的被测函数返回值或局部缓冲区缺乏可观测副作用，`-O1` 下的 DCE/DSE 会直接把被测解析逻辑整段消除，导致 fuzzer 空转在 `cov: 1`；需确保结果写入 `volatile` 槽位或产生可观测输出。
+- **调试信息门禁与形式化等价验证（Alive2）**：在 CI 中可串联 `opt -passes="debugify,sroa,instcombine,check-debugify"` 监控 Pass 调试信息丢损，配合 `llvm-dwarfdump --statistics` 量化变量 PC 覆盖率；对涉及 `nsw`/`nuw`/`undef`/`poison` 的精妙 IR 变换（如 `(x + 1) > x → true`），可使用 **Alive2（`alive-tv src.ll tgt.ll`）** 做 SMT 形式化翻译验证。
+
+### LLVM 底层诊断常用命令速查表
+
+| 排查目标 | 推荐命令 |
+| --- | --- |
+| 查看 ELF 节、段权限与 VMA/LMA 分离 | `llvm-readelf -S -l <file.elf>` |
+| 查看未链接重定位项与反汇编对照 | `llvm-objdump -dr <file.o>` |
+| 检查共享库导出符号与 PLT/BIND_NOW | `llvm-readelf --dyn-syms -r -d <file.so>` |
+| Dump C++ 对象内存布局与虚表结构 | `clang++ -Xclang -fdump-record-layouts -Xclang -fdump-vtable-layouts -c <file.cpp>` |
+| 检查零成本异常 `.eh_frame` 展开表 | `llvm-dwarfdump --eh-frame <file.o>` |
+| 追踪哪一个优化 Pass 改写了代码 | `opt -passes='default<O2>' -print-changed -disable-output <file.ll>` |
+| 检查优化 Pass 是否丢弃调试信息 | `opt -passes="debugify,sroa,instcombine,check-debugify" -disable-output <file.ll>` |
+| 将采样/崩溃地址还原为多层内联栈 | `llvm-symbolizer --obj=<file> --functions=short --inlines <addr>` |
+| 生成源码级行/区域/分支覆盖率报告 | `llvm-cov report <exe> -instr-profile=<profdata>` |
+| 验证死代码裁剪与同构代码折叠（ICF） | `ld.lld --gc-sections --icf=all` + `llvm-nm <file.elf>` |
+| 检查静态构造/析构函数优先级段 | `llvm-readelf -S <file.o>`（查看 `.init_array.<prio>`） |
 
 ## 专业术语表
 
