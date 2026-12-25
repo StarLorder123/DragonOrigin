@@ -740,7 +740,7 @@ curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
 - [LLDB解析](lldb.md) — 适配器之下的调试引擎：栈展开、断点管理、DWARF 解析、表达式求值；`assemble_context` 拿到的每一帧、每个变量最终都由它算出。
 - [JTAG调试基础](jtag-debugging-basics.md)、[Arm 外部调试](arm/arm-external-debugging.md)、[RISC-V 外部调试](risc-v/risc-v-external-debugging.md) — 再往下的物理链路与接入层：TAP 扫描、DP/AP 寻址、DTM/DMI。本篇的 DAP 帧与状态机不关心它们，但 `gdbRemote` 最终会落到这一层。
 - [嵌入式IDE可观测性](embedded-ide-observability.md) — 第 4.4 节讲 DAP 的部署形态与反向连接，第 6 章讲 AI 辅助调试；本篇可以看作那条「AI 客户端」方向的一个可运行落点。
-- [VSCode解析](../vscode/vscode-internals.md) — DAP 的另一个客户端（编辑器侧）；对照它如何驱动适配器，能看清 MCP 客户端与 IDE 客户端在「有状态会话」上的共性。
+- [VSCode插件机制与LSP/DAP](../vscode/vscode-extensions-and-protocols.md) — DAP 的另一个客户端（编辑器侧）；对照它如何驱动适配器，能看清 MCP 客户端与 IDE 客户端在「有状态会话」上的共性。
 - [RPC协议](../../02-application-development/backend-architecture/rpc-protocol.md) — JSON-RPC 与 Protobuf/gRPC 的对照；MCP 是 JSON-RPC 2.0，DAP 是 JSON-RPC 风格的请求/响应/事件协议，两者都靠序号关联请求与响应，只是帧与生命周期不同。
 - [SSE](../../02-application-development/backend-architecture/sse.md) — HTTP/SSE 传输的单向推送模型；本篇 §4.1 的 `GET /sse` + `POST /message` 就是它在 MCP 里的具体用法。
 

@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **60 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **65 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
@@ -27,7 +27,7 @@ DragonOrigin/
 
 ## 笔记索引
 
-> 共 60 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
+> 共 65 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -111,7 +111,12 @@ _VSCode 源码、调试器、编译原理与 LLVM 工具链_
 
 #### VSCode
 
-- [VSCode解析](03-toolchain-debuggers/vscode/vscode-internals.md) — 架构、IPC、插件机制、LSP/DAP 与源码解析
+- [VSCode前置知识](03-toolchain-debuggers/vscode/vscode-prerequisites.md) — HTTP 协议升级、SSH 端口转发、Socket，以及 Promise、IIFE、闭包与相关技术索引
+- [VSCode架构与启动](03-toolchain-debuggers/vscode/vscode-architecture.md) — 定位与产品形态、启动流程、桌面/SSH 进程架构、源码目录与共享/渲染进程解析
+- [VSCode核心机制](03-toolchain-debuggers/vscode/vscode-core-mechanisms.md) — Disposable、Event/Emitter、同步屏障、IoC/DI 与 AMD 模块加载
+- [VSCode进程间通信与远程开发](03-toolchain-debuggers/vscode/vscode-ipc-and-remote.md) — IPC 通信抽象、MessagePortMain、ChannelClient/Server 源码与 Remote SSH 建链
+- [VSCode插件机制与LSP/DAP](03-toolchain-debuggers/vscode/vscode-extensions-and-protocols.md) — 插件加载、Extension Host 启动、虚拟 `vscode` 模块与 LSP/DAP 协议解析
+- [VSCode构建、插件开发与Open VSX](03-toolchain-debuggers/vscode/vscode-build-and-extension-dev.md) — 三端源码编译打包、插件开发实践（WebView/Hover/CodeLens）与 Open VSX 部署
 - [VSCode调试配置](03-toolchain-debuggers/vscode/vscode-debugging-configuration.md) — launch.json 与多语言调试配置
 
 #### 调试器
