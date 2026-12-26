@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **65 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **66 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
@@ -21,13 +21,13 @@ DragonOrigin/
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
 - **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式、软件测试与质量工程、项目管理与敏捷开发
-- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
+- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、RISC-V 架构与实验实践、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
 
 ## 笔记索引
 
-> 共 65 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
+> 共 66 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -131,6 +131,7 @@ _VSCode 源码、调试器、编译原理与 LLVM 工具链_
 - [Armv7-M 指令集解析](03-toolchain-debuggers/debuggers/arm/armv7-m-instruction-set.md) — 按 DDI 0403E.e 的 A4–A7 整理：16/32 位编码体系、Thumb-2 与 IT 块、立即数与对齐限制，以及 263 条指令的 12 类清单（位宽/扩展/异常/页码）和汇编、反汇编视角
 - [Armv7-M ETM 事件与指令](03-toolchain-debuggers/debuggers/arm/armv7-m-etm-events-and-instructions.md) — ETM 六类事件资源与 trigger/filter 的区别、指令→事件总表（地址/数据/异常）、DWT `CMPMATCH` 桥，以及函数级 trace、变量写追踪、崩溃现场等六个可落地用法
 - [RISC-V外部调试](03-toolchain-debuggers/debuggers/risc-v/risc-v-external-debugging.md) — JTAG/DMI/hart 三层地址、两次 DR 扫描取一笔 DMI 读、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 的访存发起方式，以及从擦除到校验的 Flash 烧录路径
+- [RISC-V架构与实验实践](03-toolchain-debuggers/debuggers/risc-v/risc-v-architecture-and-lab-practice.md) — 基于 LLVM 23 交叉工具链与 Python 白盒虚拟 SoC 模拟器（RV32IMAC + Zicsr + M/S/U + Sv32 + CLINT/UART + DM v0.13 + L1D/BHT），通过 8 大实验套（Suite A–H）23 项实测用例贯通指令编码与扩展、链接器松弛、特权与 Trap 委托、Sv32 虚存、RVWMO 并发、抢占调度、外部调试及缓存/无分支/`Zba`/`Zbb`/`RVV 1.0`/`minstret` 性能优化
 - [probe-rs解析](03-toolchain-debuggers/debuggers/probe-rs.md) — 五部分 16 章及 6 节完整附录，对照 `probe-rs` 源码（`v0.32.0` / `6e960bd9a`）全面核验：项目定位、六层架构与五个核心抽象、attach/flash/run 三条数据流、12 个内置探针 + 3 个插件探针能力矩阵（含 SWO/cJTAG/TCP 选择器现状）、SWD/JTAG 两层协议栈与 `HandleBlock` 批处理、ARM DP/AP（ADIv5/v6 与 `MemoryAp` epoch 缓存）/CoreSight、RISC-V DTM/DM/`CacheSync`、Xtensa XDM 与指令编码器、Vendor 注册表调试序列、YAML 目标 schema 与 bincode v2 内嵌、Registry 与 `target-gen`、烧录流水线与 FLM RAM 布局/`CompareChain`/`BlankCheck`/host-side flashing、Probe→Session→Core 所有权与多核/CoreDump、RTT 协议与半主机安全加固/`embedded-test`、DAP/GDB server（RPC 侧 `CoreDebugState`/SVD/`probe-rs-debug`）、ITM/SWO/TMC 与 flat/callstack profile/benchmark/trace、multicall CLI 与配置/日志/报告、postcard-rpc 69 个 endpoint 与传输/鉴权/`ProbeBroker`/上传缓存、espressif/linux/zephyr/meta/mi 五个插件、测试/HIL/CI/发布链、与 OpenOCD 对比及 RTT 风险与落地路径；附录涵盖 crate 清单、21+2 CLI 速查、探针与 278 族目标支持矩阵、RTT 协议与配置速查、关键源码索引及版本基线
 - [TeleDAP解析](03-toolchain-debuggers/debuggers/teledap.md) — MCP↔DAP 有状态桥接：按协议/领域/桥接/入口四层切分与 14 个设计取舍，四种传输、30 个状态门控工具与一次上下文快照，以及 221 个测试函数的金字塔、环境探针、契约测试与 5 个协议边界 Bug 复盘
 
