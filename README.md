@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **66 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **67 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
@@ -21,13 +21,13 @@ DragonOrigin/
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
 - **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式、软件测试与质量工程、项目管理与敏捷开发
-- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、RISC-V 架构与实验实践、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM
+- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、RISC-V 架构与实验实践、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM（含程序链接、装载与运行时 ABI）
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
 
 ## 笔记索引
 
-> 共 66 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
+> 共 67 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -143,6 +143,7 @@ _VSCode 源码、调试器、编译原理与 LLVM 工具链_
 
 - [LLVM详解](03-toolchain-debuggers/llvm/llvm-in-depth.md) — 前端/优化器/后端架构与编译流程
 - [LLVM编译器分析](03-toolchain-debuggers/llvm/llvm-compiler-analysis.md) — 编译流程、LLVM IR、Pass 管理与 11 个优化 Pass，汇编/MC 层、TableGen、DWARF 5 调试，Clang/LLD/MLIR 等子项目、代码验证与参考资料
+- [程序链接、装载与运行时ABI](03-toolchain-debuggers/llvm/linking-loading-and-runtime-abi.md) — 汇总 LLVM 23 与 RISC-V 实测证据，系统解析 ELF 节与段映射、强/弱符号与静态库决议、静态重定位公式与跨架构松弛（x86-64/RISC-V）、`--gc-sections`/`--icf`/LTO、PIC/GOT/PLT 延迟与立即绑定、`-fvisibility=hidden` 消除 PLT、嵌入式 ROPI/RWPI 与 LMA/VMA 启动、`.init_array` 优先级、TLS 三模型及四大平台调用约定（System V/Win64/ARMv7-M/RISC-V）
 
 ### 计算机基础与系统
 
