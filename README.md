@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **67 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **68 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
@@ -21,13 +21,13 @@ DragonOrigin/
 
 - **编程语言**：JavaScript / TypeScript、Rust、Go、Python、Dart、C
 - **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式、软件测试与质量工程、项目管理与敏捷开发
-- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、RISC-V 架构与实验实践、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM（含程序链接、装载与运行时 ABI）
+- **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、RISC-V 架构与实验实践、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、程序性能剖析与动态诊断、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM（含程序链接、装载与运行时 ABI）
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
 - **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
 
 ## 笔记索引
 
-> 共 67 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
+> 共 68 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -124,6 +124,7 @@ _VSCode 源码、调试器、编译原理与 LLVM 工具链_
 - [Codelldb解析](03-toolchain-debuggers/debuggers/codelldb.md) — DAP 适配器架构与启动流程：模块划分、反向连接与 `Auth-Token` 认证、Tokio 与原生线程的混合模型、有界通道与背压
 - [LLDB解析](03-toolchain-debuggers/debuggers/lldb.md) — 调试器架构、核心类层次，栈展开/断点/DWARF 解析/表达式求值等算法与插件系统；可作《嵌入式IDE可观测性》第 5 章的引擎实现对照
 - [DWARF 5 调试信息与实践](03-toolchain-debuggers/debuggers/dwarf-debug-info-and-practice.md) — 上篇系统讲解 DWARF 5 规范、DIE 树、全量 Sections、LLVM Debug Records、`DIExpression` 与 CodeGen 调试信息；下篇以 6 组完整实验实证源文件到 DIE 树、`-O0`/`-O2` 优化丢失与 `debugify`/Assignment Tracking、MIR `DBG_VALUE` 到 `.debug_loclists` 位置时间线、`-g`/`-g1`/`-gsplit-dwarf` 体积与覆盖率权衡，以及 ASan+`llvm-symbolizer`/LLDB/AutoFDO 消费链
+- [程序性能剖析与动态诊断](03-toolchain-debuggers/debuggers/performance-profiling-and-dynamic-diagnostics.md) — 汇总 `llvm_gap_lab`（Suite B/D/E）与 `riscv_lab`（Suite H）实测证据，补齐可观测性的「性能剖析与动态诊断」一翼：采样 vs 插桩范式、USE/RED 瓶颈模型、Cache 伪共享（5.52×）/空间局部性（2.70×）/BHT 无分支权衡/`minstret` 实证、火焰图与多层内联栈还原、AutoFDO Line Discriminator、PGO/BOLT 闭环、四大 Sanitizer（ASan/UBSan/TSan/MSan）影子内存与插桩原理、`llvm-cov` 源码级分支覆盖率、libFuzzer 与 Linux eBPF 观测
 - [嵌入式IDE可观测性](03-toolchain-debuggers/debuggers/embedded-ide-observability.md) — 六章总纲：硬件抽象层（DP/AP、RISC-V DTM、CMSIS-DAP）、OpenOCD 复位与烧录、断点与观察点、RSP/MI/DAP、ELF/DWARF 与栈回溯、异步打断，末章展望 AI 辅助调试；文末「相关文档」串连同目录另六篇
 - [JTAG调试基础](03-toolchain-debuggers/debuggers/jtag-debugging-basics.md) — TAP 16 状态机、IR/DR 扫描与 IDCODE、多器件扫描链，以及从 IDCODE 到读 R0 的链路分层；补《嵌入式IDE可观测性》第 1 章之下的物理层
 - [Arm外部调试](03-toolchain-debuggers/debuggers/arm/arm-external-debugging.md) — ADIv5 的 DP/AP 分层寻址与 PPB 地址图、JTAG-DP 与 SW-DP 的请求/响应流水线差异、MEM-AP 的 `CSW`/`TAR`/`DRW` 总线访问，以及 `DHCSR`/`DCRSR`/`DFSR`/`DEMCR` 的位约束、FPB/DWT/`BKPT` 的实现分工与 `DBGEN`/`NIDEN` 授权链；末节与 RISC-V 逐项对照
