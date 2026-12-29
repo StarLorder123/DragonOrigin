@@ -4,7 +4,7 @@
 
 全文从第一性原理出发，系统梳理 **采样 vs 插桩范式、微架构瓶颈定位（Cache/分支/PMU）、内联栈符号化与 Discriminator、反馈驱动优化（PGO/AutoFDO/BOLT）、四大 Sanitizer 插桩原理、源码级覆盖率与模糊测试，以及 eBPF 生产态观测**，并全部配有基于 **LLVM 23.1.6**（`llvm_gap_lab` Suite B/D/E）与 **RISC-V 白盒模拟器**（`riscv_lab` Suite H）的真实实验证据。
 
-> 相关前置与延伸：底层链接与 ABI 见《[程序链接、装载与运行时ABI](../llvm/linking-loading-and-runtime-abi.md)》，编译优化与 IR 见《[LLVM编译器分析](../llvm/llvm-compiler-analysis.md)》，测试与质量方法论见《[软件测试与质量工程](../../02-application-development/software-testing/software-testing-and-quality-engineering.md)》。
+> 相关前置与延伸：底层链接与 ABI 见《[程序链接、装载与运行时ABI](../llvm/linking-loading-and-runtime-abi.md)》，编译优化与 IR 见《[LLVM编译器分析](../llvm/llvm-compiler-analysis.md)》，测试与质量方法论见《[软件测试设计与自动化](../../02-application-development/software-testing/software-testing-design-and-automation.md)》与《[质量工程与管理体系](../../02-application-development/software-testing/quality-engineering-and-management.md)》。
 
 ---
 
@@ -209,4 +209,5 @@ perf report --stdio
 - [程序链接、装载与运行时ABI](../llvm/linking-loading-and-runtime-abi.md) — ELF 结构、重定位、LTO 与跨架构调用约定
 - [LLVM编译器分析](../llvm/llvm-compiler-analysis.md) — LLVM IR、Pass 流水线与 Sanitizers/PGO 编译器前端支持
 - [RISC-V架构与实验实践](risc-v/risc-v-architecture-and-lab-practice.md) — RISC-V 缓存局部性、无分支权衡、Bitmanip/RVV 与 `minstret` 实测
-- [软件测试与质量工程](../../02-application-development/software-testing/software-testing-and-quality-engineering.md) — 覆盖准则、模糊测试与质量门禁方法论
+- [软件测试设计与自动化](../../02-application-development/software-testing/software-testing-design-and-automation.md) — 覆盖准则、变异测试、契约测试与模糊测试方法论
+- [质量工程与管理体系](../../02-application-development/software-testing/quality-engineering-and-management.md) — 左移/右移治理、质量门禁、ISO 25010 与《质量免费》管理哲学

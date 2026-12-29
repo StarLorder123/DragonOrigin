@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **68 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **69 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
@@ -27,7 +27,7 @@ DragonOrigin/
 
 ## 笔记索引
 
-> 共 68 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
+> 共 69 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -99,7 +99,8 @@ _前端、后端、高并发架构、软件工程与项目管理_
 
 #### 软件测试
 
-- [软件测试与质量工程](02-application-development/software-testing/software-testing-and-quality-engineering.md) — 融合 RIPR 模型、四类数学结构与覆盖准则（ECP/BVA/Pairwise/域分析/CFG/CACC-MC/DC/变异测试）、测试预言与蜕变测试、五大测试替身、左移/右移测试、SEARCH 自动化、Bug Bar、Flaky 治理、契约测试、混沌工程、ISO/IEC 25010:2023 与 LLM 评测/红队测试
+- [软件测试设计与自动化](02-application-development/software-testing/software-testing-design-and-automation.md) — 软件测试与质量工程系列上篇：RIPR/PIE 模型与覆盖率谬误、测试分层与五大替身、四类数学结构与覆盖准则（ECP/BVA/Pairwise/域分析/CFG/CACC-MC/DC）、变异测试与耦合效应/HOM、MBT/SBTM/PBT/Fuzzing、测试预言与蜕变测试、SEARCH 自动化、CI 门禁与 Flaky 治理、契约测试（CDC/Schema/ABI/Expand-and-Contract）、混沌工程及 AI/LLM 评测与 Meta ACH
+- [质量工程与管理体系](02-application-development/software-testing/quality-engineering-and-management.md) — 软件测试与质量工程系列下篇：左移/右移全生命周期、测试计划与 Bug Bar/Triage、演进式回归、ISO/IEC 25010:2023 质量模型与非功能测试实战、质量内建/技术债/WER、SDET → Combined Engineering 组织演进、克劳士比《质量免费》（四项基本原则/成熟度方格/COQ/14 步落地）与全系列术语速查表
 
 #### 项目管理
 

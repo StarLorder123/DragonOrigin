@@ -1,18 +1,6 @@
-# Software Testing and Quality Engineering
+# Software Testing Design and Automation
 
-> **定位**：一套融汇经典学术严谨性、大型工业界实战经验与现代云原生/AI 时代前沿实践的完整软件测试与质量工程（QE）手册。  
-> **知识来源**：
-> 1. **三大殿堂级原典（本地 PDF 深度提炼）**：
->    - *Introduction to Software Testing*（第 2 版，Paul Ammann & Jeff Offutt）—— RIPR 模型、MDTD、四类数学结构与覆盖准则、CACC/MC/DC、变异测试、测试预言与蜕变测试。
->    - *A Practitioner's Guide to Software Test Design*（Lee Copeland）—— 黑/白盒实用设计方法、域分析（on/off 点与 1×1 规则）、成对组合、探索式测试（Timebox & Charter）、Beizer 缺陷分类法与停止准则。
->    - *How We Test Software at Microsoft*（Alan Page, Ken Johnston, Bj Rollison）—— SDET 工程体系、SEARCH 自动化框架、Bug Bar 与 Triage、非功能测试、WER 分桶反馈、Dogfooding 与质量文化。
-> 2. **现代权威标准与工程演进（网络最新知识补齐）**：
->    - **质量标准演进**：ISO/IEC 25010:2023（9 大质量特性 40 子特性，全面升级替代 ISO 9126）。
->    - **现代测试策略**：敏捷测试四象限、测试金字塔 vs 测试奖杯（Testing Trophy）vs 测试蜂巢（Testing Honeycomb）、左移（Shift-Left）与右移（Shift-Right）双引擎。
->    - **现代架构与工程实践**：五大测试替身精确划分、消费者驱动的契约测试（Contract Testing）、混沌工程（Chaos Engineering）、属性测试（PBT）、Flaky Tests 治理、现代安全测试（STRIDE / OWASP / SAST-DAST-IAST-SCA）与性能测试五类型。
->    - **AI 时代前沿与组织演进**：LLM/AI 应用评估（LLM-as-a-Judge、蜕变测试）与红队对抗测试（Red Teaming）、微软 Combined Engineering（融合工程）与现代质量工程（QE）文化。
-
----
+> **系列导航（软件测试与质量工程 · 上篇）**：本篇聚焦**测试基础理论、用例设计数学方法、变异测试与耦合效应、测试预言、自动化与 CI 门禁、契约测试与混沌工程、AI/LLM 测试与 Meta ACH**；配套下篇见《[质量工程与管理体系](quality-engineering-and-management.md)》（工程化治理、ISO/IEC 25010:2023 非功能质量模型、组织演进与《质量免费》管理哲学）。
 
 ## 〇、心智模型与全景地图
 
@@ -42,6 +30,8 @@ flowchart TB
 2. **RIPR 是所有测试技术的公分母**：任何缺陷被发现，都必须完整走通「**到达（Reachability）→ 感染（Infection）→ 传播（Propagation）→ 揭示（Revealability）**」。
 3. **所有测试设计本质上是同一件事**：从被测工件抽取四种数学结构之一（**输入域、图、逻辑、语法**），再用**覆盖准则**系统化覆盖；“黑盒/白盒/灰盒”只是结构抽取的抽象层级不同。
 4. **测试的目标不是证明软件正确，而是收集足够信息以把发布风险降到可接受水平**。
+
+---
 
 ---
 
@@ -89,6 +79,16 @@ flowchart LR
 | **感染（Infection）** | Test Case Values（测试输入值） | 逻辑覆盖（CACC / MC/DC）、边界值与域分析 |
 | **传播（Propagation）** | Postfix Values（后缀/验证执行） | 强变异测试（Strong Mutation）、数据流传播 |
 | **揭示（Revealability）** | Expected Results（期望结果） | 测试预言（Oracle）、断言精度与蜕变测试 |
+
+### 3.1 代码覆盖率谬误、古德哈特定律与 PIE 实战剖析
+
+RIPR 的理论前身是 Jeffrey M. Voas（IEEE TSE 1992）提出的 **PIE 模型**（**Execution → Infection → Propagation**）。在 AI 辅助生成单元测试普及的背景下，这一模型直接解释了**为何 95% 甚至 100% 代码覆盖率依然挡不住低级 Bug**：
+
+- **实证结论（ICSE 2014）**：Laura Inozemtseva 与 Reid Holmes 对大型 Java 项目的实证研究表明，一旦控制测试套件规模变量，语句覆盖、分支覆盖乃至修正条件覆盖与真实检错能力之间**仅存在弱到中等相关性**。覆盖率只适合发现“哪里完全没有测试”，绝不能作为验收测试质量的硬性目标。
+- **古德哈特定律（Goodhart's Law）**：一旦覆盖率被设为 CI 考核红线，工程师或 AI 会迅速生成大量“执行过所有代码行、但缺乏有效结果断言”的**空心测试**——它们仅打通了第一道门（Execution / Reachability）。
+- **嵌入式调试器典型反例**：考虑寄存器位域写入函数 `fn write_bitfield(reg: &mut u32, offset: u8, width: u8, val: u32) -> Result<(), Error>`，即使单元测试达到 100% 语句覆盖，两类真实 Bug 仍会漏网：
+  - **断在 Infection（状态未感染）**：移位运算符写反，但单测只传入 `val = 0`；代码行已执行，但左移与右移结果均为 `0`，内部状态未偏离正确值。
+  - **断在 Propagation / Revealability（测试预言机失效）**：漏掉清除旧比特位的掩码操作导致 `reg` 残留脏位，单测却只写了 `assert!(write_bitfield(...).is_ok())` 而未校验 `reg` 数值。
 
 ---
 
@@ -258,14 +258,51 @@ flowchart TD
   - 合并去重后仅需 **4 条用例** `{TTF, FTF, TFF, TFT}` 即可满足 3 子句的 **RACC / MC/DC**（而非全组合的 8 条）！
 - **语法法（DNF）与 MUMCUT**：当针对逻辑表达式书写形式的 9 类语法缺陷（漏项、取反错、运算符错）时，基于最小析取范式的 **MUMCUT** 覆盖最强。
 
-### 9.4 语法测试与变异测试（Mutation Testing）
+### 9.4 语法测试、变异测试（Mutation Testing）与耦合效应
 
-- **核心思想**：“测试你的测试集本身”——通过变异算子向被测程序 $P$ 故意注入微小语法缺陷生成变异体（Mutant $M$），若测试集能让 $M$ 的输出与 $P$ 不同，则称**杀死（Kill）**了该变异体。
+- **核心思想**：“测试你的测试集本身”（Test the tests）——通过变异算子向被测程序 $P$ 故意注入微小语法缺陷（如 `>` 改为 `>=`、`+` 改为 `-`、删除状态更新、反转条件）生成变异体（Mutant $M$）。若至少一条测试失败，说明测试集打通了 `E → I → P → R` 链路，称**杀死（Killed）**；若测试全绿，称**存活（Survived）**，直接暴露断言宽松或边界盲区。
 - **变异分数（Mutation Score）**：
   $$\text{Mutation Score} = \frac{\text{被杀死的变异体数}}{\text{总变异体数} - \text{等价变异体数}}$$
-- **强变异 vs 弱变异**：强变异要求走完 RIPR 的“传播”到输出；弱变异仅要求执行完变异语句后内部状态被“感染”。
 - **变异算子分类**：程序级 11 类（ABS/AOR/ROR/COR/SOR/LOR/ASR/UOI/UOD/SVR/BSR）、集成级 5 类（IPVR/IUOI/IPEX/IMCD/IREM）、面向对象级 25 类（封装/继承/多态/语言特性）。
-- **工程落地**：传统全量变异极慢，现代工具（Java 的 **PITest**、JS/TS 的 **Stryker**、Python 的 **mutmut**）通过仅对“Git 变更增量代码”做变异测试，已能在 CI 中实用化落地。
+
+#### 9.4.1 变异体四类划分与“得分通胀陷阱”
+
+工程上绝不能把所有变异体平权统计，应精准区分为四类：
+1. **等价变异体（Equivalent Mutant）**：语法被改，但对所有合法输入语义完全等价。例如 `if x > 65535 { 65535 } else { x as u16 }` 将 `>` 改为 `>=` 后，在 `x == 65535` 时两分支返回值相同。自动判定任意程序语义等价是**不可判定问题（Undecidable，可归约至停机问题）**，因此追求 100% 变异得分在理论上不可行，强推只会引发警报疲劳。
+2. **冗余变异体（Redundant Mutant）**：Ammann、Delamaro 与 Offutt（ICST 2014）指出，大量变异体存在严格支配关系——杀死 1 个核心变异体时，周边十几个浅层变异体必然陪葬；平权计入会造成**变异得分虚高（通胀陷阱）**。
+3. **支配/最小变异体集（Dominator / Minimal Mutants）**：剔除冗余后真正决定测试套件检错上限的极少数关键变异体。
+4. **顽固变异体（Stubborn Mutants）**：非等价、但绝大多数常规测试都极难杀死的深层微扰，往往直指程序最脆弱的语义边界。
+
+#### 9.4.2 四大工程降本加速器与 Google 工业级落地
+
+| 方法论 | 核心机制 | 解决的核心瓶颈 | 适用场景 |
+| --- | --- | --- | --- |
+| **强变异（Strong Mutation）** | 完整走完 `E → I → P → R`，对比最终可观测输出与断言 | 基准方法（精度最高、开销最大） | 核心算法模块精细化校验 |
+| **弱变异（Weak Mutation）** | Howden（1982）提出，仅检查变异点紧接处内部状态是否偏离（`E → I` 即判杀） | 完整执行与传播耗时过长 | 大型模块快速初筛未感染输入 |
+| **选择性变异（Selective Mutation）** | Offutt 等人（1996）实证筛选极少数充分算子，砍掉高冗余算子 | 变异体数量爆炸与得分通胀 | 日常本地回归与 CI 门禁 |
+| **元变异体（Mutant Schemata）** | 将多个变异体通过条件分支打包进同一次编译产物，运行期按参数激活 | C/C++/Rust 反复编译的巨大开销 | 编译型语言的高频变异分析 |
+
+- **Google 工业级落地三板斧**（ICSE-SEIP 2018 / IEEE TSE 2021，在 20 亿行代码库推广至 24,000+ 工程师）：
+  1. **增量 Diff-based 变异**：绝不跑全仓，仅对本次 Code Review 中被修改且已被测试覆盖的代码行生成变异体。
+  2. **贫瘠节点过滤（Arid Nodes Heuristic）**：基于 AST 用上百条启发式规则屏蔽日志打印、`std::vector::reserve` 内存预分配、写 `stdout`、缓存优化等单测本不该断言的节点，大幅压低噪音。
+  3. **每行至多 1 个变异体**：放弃用全局变异百分比考核团队，每行至多抽取 1 个非贫瘠变异体，将存活结果直接作为评审评论贴在代码行旁。
+
+#### 9.4.3 耦合效应（Coupling Effect）、能力边界与高阶变异体（HOM）
+
+变异测试之所以能用“单符号小错（一阶变异）”撬动真实复杂 Bug，依赖 DeMillo、Lipton 与 Sayward（1978）提出并经 Offutt（1992）实验验证的两大基石：
+- **胜任程序员假设（CPH）**：有经验的工程师写出的程序通常已接近正确版本，多数真实缺陷表现为局部偏差而非随机胡写。
+- **耦合效应（Coupling Effect）**：能敏锐杀死简单一阶变异体的测试集已把核心边界卡死，大概率也能连带捕获更复杂的复合缺陷（类似用 1g/0.1g 标准小砝码校核高精度电子秤）。
+- **实证边界（FSE 2014，René Just 等人基于 357 个真实历史缺陷、23 万变异体）**：
+  - **73%** 真实缺陷与标准变异体存在耦合效应，变异得分与真实检错能力的相关性显著高于代码覆盖率；
+  - **10%** 需要更强的领域特定变异算子；
+  - **17% 完全不耦合**——典型代表是**缺漏型缺陷（Omission Faults）**（压根忘写前置校验、状态机漏掉异常分支、或跨模块需求对齐偏差），代码里根本不存在对应 AST 节点，变异算子无从下手。
+- **高阶变异体（Higher-Order Mutation, HOM）与错误遮蔽**（Jia & Harman, 2009/2010）：多处微扰叠加可能呈现三类形态——普通耦合 HOM、**包含型 HOM（Subsuming HOM，两错互相遮蔽/部分抵消，比单错更难杀死，其中强包含 SSHOM 的杀伤集严格落在两组成一阶变异体杀伤集交集内部）**以及去耦合等价 HOM。在嵌入式协议解析（如“字节序翻转 + 位偏移掩码”双重变换）中，这类遮蔽复合 Bug 尤为常见，须辅以端到端往返属性验证。
+
+#### 9.4.4 嵌入式工具链低成本实操策略
+
+1. **只切「高密度纯逻辑核」跑变异**：聚焦寄存器位域编解码、Trace 数据包解码、环形缓冲区状态机、地址与对齐运算，跳过 UI 胶水层与硬件 I/O 驱动壳。
+2. **增量工具分治，拒绝全局 KPI**：Rust 用 `cargo-mutants`（按模块或 `git diff`）、TS/JS 用 **StrykerJS** 增量模式、Java 用 **PIT**、Python 用 **mutmut**；只审视本次 PR 的存活变异体清单。
+3. **「参考模型 + PBT」批量清剿存活群**：面对存活变异体集中的状态机/缓冲区，不写几十条零散硬编码单测，而是用极简参考模型（如标准库 `VecDeque` 对照手写环形缓冲）配合 `proptest` 生成随机操作序列做差分断言，一条属性测试即可清零整片盲区。
 
 ## 10. 灰盒、探索式与现代高阶测试技术
 
@@ -320,59 +357,11 @@ flowchart TD
 
 ---
 
-# 第五部分 · 工程化治理：过程、计划、缺陷与回归
-
-## 14. 左移（Shift-Left）与右移（Shift-Right）全生命周期
-
-```mermaid
-flowchart LR
-    SL["⬅️ 左移 Shift-Left（预防缺陷）\n需求三Amigos / BDD实例化需求\n静态分析 SAST / 代码评审 / TDD"] --> MID["开发与 CI/CD 核心验证\n单测 / 集成 / 契约 / 自动化回归"]
-    MID --> SR["➡️ 右移 Shift-Right（生产韧性）\n金丝雀灰度 / 特性开关 / 影子流量\n可观测性 / 混沌工程 / WER遥测"]
-    SR -.->|生产洞察反哺新用例| SL
-```
-
-- **左移核心**：把测试前移到编码之前——产品、开发、测试“**三 Amigos**”在需求评审阶段共同编写 **BDD / 实例化需求（Given-When-Then）**，在写第一行代码前消灭需求歧义。
-- **右移核心**：承认测试环境永远无法 100% 复刻生产流量与拓扑，通过在生产环境使用**金丝雀发布（Canary）**、**影子流量（Shadow Traffic / 流量回放）**、**特性开关（Feature Flags）**与**全链路可观测性（Logs + Metrics + Traces）**实现受控的生产验证与秒级止血。
-
-## 15. 测试计划、可追溯性与文档治理
-
-- **层级**：主测试计划（MTP，跨层级战略）+ 层级测试计划（LTP，单层级战术）。
-- **核心要素**：测试范围与非范围、风险评估与应对、测试策略与环境、进入/退出准则（Exit Criteria）、暂停/恢复准则、责任分工。
-- **活文档原则**：计划是动态演进的中间产物，警惕“预测太远、写得太死、无反馈闭环”；测试代码与文档必须与产品代码一样纳入**版本控制**（微软铁律：**Test Code Is Product Code**）。
-
-## 16. 缺陷管理实战：生命周期、Bug Bar 与分类法
-
-```mermaid
-stateDiagram-v2
-    [*] --> New: 提交缺陷报告
-    New --> Triaged: Bug Triage 评审分级
-    Triaged --> Assigned: 超过 Bug Bar 分配修复
-    Triaged --> Closed: 低于门槛/重复/By Design
-    Assigned --> Fixed: 开发者修复并补回归测试
-    Fixed --> Verified: 验证通过
-    Verified --> Closed: 关闭
-    Verified --> Assigned: 验证失败/复现
-    Closed --> Assigned: 生产或回归重现
-```
-
-- **微软 Bug Bar（缺陷门槛）与 Bug Triage（缺陷评审）**：
-  - **Bug Bar** 是团队事前达成共识的**客观发布红线矩阵**（按安全、数据丢失、崩溃、核心功能阻塞、外观等维度定义）。随着临近发布里程碑（Alpha → Beta → RC → RTM），Bug Bar 逐级收紧。
-  - **Triage 三人组**（PM + Dev + Test）对照 Bug Bar 快速决策：`Must Fix / Postpone / Won't Fix / By Design`，避免陷入无休止的主观扯皮。
-- **管理铁律（反模式警示）**：**严禁把“发现的 Bug 数量”作为测试人员的绩效 KPI**（会诱发海量刷水 Bug、拆单、破坏团队信任），也不可用“Bug 归零”掩盖真实风险。
-- **Beizer 八大缺陷分类法**（用于系统化审计测试盲区与构建组织自有 Checklist）：① 需求与特性缺陷 ② 功能性缺陷 ③ 结构/控制流缺陷 ④ 数据缺陷 ⑤ 实现与编码缺陷 ⑥ 集成缺陷 ⑦ 系统与软件架构缺陷 ⑧ 测试定义与执行自身缺陷。
-
-## 17. 何时停止测试与演进式回归测试
-
-- **五大停止准则及防假象**：① 达到覆盖目标（防为了凑覆盖写无效断言）；② 缺陷发现率低于阈值（防测试疲劳、休假或阻塞性 Killer Bug 掩盖下游）；③ 边际测试成本 > 预期失效损失；④ 风险评审与团队共识；⑤ 商业发布窗口权衡。
-- **回归测试（Regression Testing）**：
-  - 商业软件中占比最大的测试工作——**“未自动化的回归测试等于没有回归测试”**。
-  - **Goldilocks 规模平衡**：全量套件太慢、子集太漏；现代实践采用**基于代码变更影响分析（TIA, Test Impact Analysis）的回归测试选择**（不触及任何变更代码与依赖路径的测试可安全跳过，夜间/发布前再跑全量）。
-
 ---
 
-# 第六部分 · 自动化、持续集成与现代架构测试
+# 第五部分 · 自动化、持续集成与现代架构测试
 
-## 18. 测试自动化经济学与微软 SEARCH 框架
+## 14. 测试自动化经济学与微软 SEARCH 框架
 
 - **自动化决策原则**：区分 **Revenue Tasks（直接创造判断价值的探索与设计）** 与 **Excise Tasks（重复枯燥的构建、数据准备、执行、结果比对）**——只自动化 Excise，自动化永远替代不了测试设计。
 - **微软 SEARCH 自动化测试架构**（单条高质量自动化测试的 6 个标准阶段）：
@@ -383,7 +372,7 @@ stateDiagram-v2
   5. **C — Cleanup（环境清理）**：彻底释放临时资源与脏数据，防止污染后续测试。
   6. **H — Help（辅助设施）**：公共库、数据工厂、自文档化与可调试支持。
 
-## 19. CI/CD 流水线门禁与 Flaky Tests 治理
+## 15. CI/CD 流水线门禁与 Flaky Tests 治理
 
 - **分层门禁（微软实践演进）**：
   - **Pre-commit / PR Gate（分钟级）**：静态分析（Lint/SAST）、编译、单元测试、契约测试、**BVT（构建验证测试 / 冒烟测试）**——红灯严禁合入主干。
@@ -393,9 +382,11 @@ stateDiagram-v2
   - **五大根因**：异步等待与竞态条件（滥用固定 `sleep()`）、时间/时区/随机数依赖、共享可变测试数据导致顺序依赖、外部第三方网络抖动、资源泄漏。
   - **治理四板斧**：① **自动检测与隔离区（Quarantine）**——发现偶发失败自动移出主干阻断门禁并建单，防止“狼来了”效应摧毁 CI 信任；② **消灭硬编码等待**（改用轮询/事件驱动断言）；③ **容器化/临时沙箱环境**彻底隔离状态；④ **设定 Flaky 率红线**（如要求 < 0.5%，超标触发质量冲刺清理）。
 
-## 20. 微服务与云原生测试：契约测试与混沌工程
+## 16. 微服务与云原生测试：契约测试与混沌工程
 
-### 20.1 消费者驱动的契约测试（Consumer-Driven Contract Testing, CDC）
+### 16.1 契约测试（Contract Testing）：向外守住跨模块接口防线
+
+如果说变异测试是向内检验单个模块内部逻辑是否测透，那么契约测试就是**向外守住跨模块、跨语言与跨团队的接口交接防线**，正好补上变异测试抓不到的接口缺漏与跨方理解偏差。
 
 ```mermaid
 sequenceDiagram
@@ -409,63 +400,45 @@ sequenceDiagram
     P-->>B: 回传验证结果（不兼容则阻断发布）
 ```
 
-- **核心价值**：在微服务架构中彻底替代脆弱缓慢的跨服务联调环境——把“多服务集成问题”转化为**双方各自独立运行的秒级契约校验**（代表工具：**Pact**、Spring Cloud Contract）。
+#### 三种契约测试形态对比
 
-### 20.2 混沌工程（Chaos Engineering）
+| 契约测试形态 | 主导方 | 核心机制 | 优势与局限 |
+| --- | --- | --- | --- |
+| **消费者驱动契约（CDC，如 Pact / Spring Cloud Contract）** | 消费方（Consumer） | 消费方在单测中通过 Mock 定义实际依赖的请求/响应并生成契约，提供方在独立 CI 中回放验证真实实现 | 精准暴露“哪个消费方的什么字段被破坏”，允许提供方自由改动无人使用的字段；不适合无法穷举外部用户的公开 API |
+| **提供方契约（Schema / OpenAPI / Protobuf / C ABI 驱动）** | 提供方（Provider） | 提供方发布静态接口描述或 Schema，双方分别校验请求/响应合规性 | 适合公开 API 与配置 Schema 校验；无法得知具体哪个消费方依赖了哪些字段 |
+| **测试替身定时校验（Checks of Test Doubles）** | 消费方（针对外部不可控依赖） | 定期将本地 Mock/Stub 预期与真实外部服务做一致性比对 | 适合对接第三方不可控接口；反馈周期比 CI 实时拦截慢 |
+
+#### 核心原则、四大边界与「扩张-收缩」演进策略
+
+- **守形状与交互，不越界测内部业务**：遵循 Postel 定律，尽量使用类型匹配器而非写死业务规则，避免**过度约束（Over-specification）**拖慢提供方演进。
+- **四大固有边界**：① 只验数据结构与交互契约，不验证提供方内部业务计算正确性；② 仅覆盖已记录的调用；③ 需消费方与提供方双方接入；④ 不能替代覆盖核心主链路的 E2E 测试。
+- **平滑不兼容演进（Expand-and-Contract）**：先新增新字段/新版本并保留旧字段（扩张），待所有已注册消费方契约确认不再依赖旧字段后，再安全下线旧字段（收缩）。
+- **嵌入式工具链跨层/跨语言契约落地**：
+  - **IDE 插件 ↔ 调试后端（DAP / GDB MI / MCP Server）**：固化核心调试命令请求/响应 JSON 为消费方契约，防止后端改字段或状态枚举时前端静默失效；
+  - **Rust/C 核心库 C ABI DLL ↔ Python/CLI 调用方**：将结构体布局、错误码表与生命周期约定固化为可执行 ABI 契约测试，发版前自动拦截 ABI 破坏性变更；
+  - **芯片配置驱动层（如 `chiponList.json`）**：以严格 JSON Schema 契约校验全部芯片描述文件，阻断漏配或错配流入解析器。
+
+#### 完整分层测试分工矩阵
+
+| 测试层级 | 核心关注点 | 擅长捕获的缺陷类型 | 固有盲区 |
+| --- | --- | --- | --- |
+| **单元测试 + 覆盖率** | 路径可执行性、基础功能正确性 | 显性语法/逻辑崩溃、完全未测路径 | 空心断言、跨模块接口漂移 |
+| **变异测试** | 测试套件本身的断言灵敏度与边界严谨度 | 边界 off-by-one、弱断言、AI 生成的空壳测试 | 17% 非耦合缺漏型缺陷、等价变异噪音 |
+| **契约测试** | 跨模块/跨语言/跨服务的接口与 Schema 一致性 | 字段变更、协议理解偏差、ABI 破坏性改动 | 模块内部算法错误、完整用户链路故障 |
+| **核心 E2E / 板级 HIL** | 真实软硬件链路与端到端业务闭环 | 时序竞争、硬件外设交互、系统级涌现失效 | 运行慢、维护成本高、定位粒度粗 |
+
+### 16.2 混沌工程（Chaos Engineering）
 
 - **定义**（Netflix 提出）：在分布式系统上进行受控实验，以建立系统在生产环境动荡条件下承受故障的信心。
 - **标准四步实验法**：① 定义系统的**稳态指标**（如成功率 ≥ 99.95%、P99 < 200ms）；② 提出假设（即使注入故障，稳态仍保持）；③ 注入真实世界故障（杀掉 Pod、注入网络高延迟/丢包、断掉从库、CPU/磁盘打满）；④ 验证熔断、降级、限流与自动恢复是否生效，并**严格控制爆炸半径（Blast Radius）**与一键回滚。
 
 ---
 
-# 第七部分 · 非功能测试与质量模型演进（ISO/IEC 25010:2023）
-
-## 21. ISO/IEC 9126 → ISO/IEC 25010:2023 质量模型升级
-
-> 旧版教材常用的 ISO 9126（6 大特性）已被 SQuaRE 系列的 **ISO/IEC 25010:2023（9 大特性、40 个子特性）** 全面取代，把现代软件最关键的**兼容性、信息安全（Security）与系统安全保障（Safety）**提升为独立顶层质量维度。
-
-| ISO/IEC 9126 (旧版 6 特性) | ISO/IEC 25010:2023 (最新 9 特性) | 核心含义与对应测试重点 |
-|---|---|---|
-| 1. 功能性 | **1. 功能适用性（Functional Suitability）** | 完备性、正确性、适当性 → 功能与业务测试 |
-| 2. 可靠性 | **2. 可靠性（Reliability）** | 无故障性、可用性、容错性、易恢复性 → 稳定性、浸泡、混沌测试 |
-| 3. 易用性 | **3. 交互能力（Interaction Capability）** *(原 Usability)* | 易辨识、易学、防错、用户参与、**包容性/无障碍** → 可用性与 WCAG 可访问性测试 |
-| 4. 效率 | **4. 性能效率（Performance Efficiency）** | 时间行为、资源利用率、容量 → 性能/负载/压力测试 |
-| 5. 可维护性 | **5. 可维护性（Maintainability）** | 模块化、可复用、可分析、可修改、**可测试性** → 代码评审、静态分析、架构测试 |
-| 6. 可移植性 | **6. 灵活性（Flexibility）** *(原 Portability)* | 适应性、**可扩展性（Scalability）**、易安装性、可替换性 → 弹性伸缩与部署测试 |
-| *(未单列)* | **7. 兼容性（Compatibility）** *(2011 新增)* | 共存性、互操作性 → 跨浏览器/OS/硬件/API 契约兼容性测试 |
-| *(原为功能子项)* | **8. 信息安全性（Security）** *(2011 升级顶层)* | 保密性、完整性、抗抵赖、可问责、真实性、抗攻击性 → 安全测试与渗透 |
-| *(未单列)* | **9. 安全保障（Safety）** *(2023 全新引入)* | 保护人身、财产与环境免受系统危险失效伤害（区别于防恶意攻击的 Security）→ 自动驾驶/医疗/工业安全测试 |
-
-## 22. 核心非功能测试实战矩阵
-
-### 22.1 性能测试五子类型与核心指标
-
-| 子类型 | 施压方式 | 核心目的 |
-|---|---|---|
-| **基线测试（Baseline）** | 低并发稳定流量 | 建立单机/集群基准性能画像，用于版本间性能回归对比 |
-| **负载测试（Load）** | 模拟预期日常与峰值业务流量 | 验证 SLA 是否达标（如 P95/P99 延迟、TPS/QPS、错误率） |
-| **压力测试（Stress）** | 持续超负荷施压直至崩溃 | 探测系统极限拐点、崩溃方式以及降级后能否自动恢复 |
-| **浸泡/耐力测试（Soak）** | 中高负载持续运行数小时~数天 | 捕获内存泄漏、连接池耗尽、磁盘日志打满、GC 退化等慢发缺陷 |
-| **尖峰测试（Spike）** | 瞬间注入数倍突发流量 | 验证秒杀/大促场景下的限流、熔断与自动扩容速度 |
-
-- **核心指标（USE / RED 方法）**：延迟看分布（**P50 / P95 / P99**，绝不只看平均值）、吞吐量（TPS/QPS）、错误率、资源饱和度（CPU/内存/IOPS/连接队列）。
-
-### 22.2 现代安全测试全景（DevSecOps）
-
-- **设计阶段**：**STRIDE 威胁建模**（Spoofing 仿冒、Tampering 篡改、Repudiation 抵赖、Information Disclosure 信息泄露、Denial of Service 拒绝服务、Elevation of Privilege 提权）。
-- **代码与依赖阶段**：**SAST**（静态应用安全测试，扫源码）+ **SCA**（软件成分分析，扫开源组件 CVE 漏洞与许可证风险）+ Secrets 密钥扫描。
-- **运行阶段**：**DAST**（动态黑盒安全扫描，对照 **OWASP Top 10** 检测注入、越权、XSS、SSRF 等）、**IAST**（交互式插桩分析）、**模糊测试（Fuzzing）**与人工渗透测试。
-
-### 22.3 兼容性、可访问性与可用性
-
-- **兼容性**：矩阵选型（按线上真实用户设备/OS/浏览器占比帕累托覆盖）、向后兼容（灰度期间新旧版本协议与数据库 Schema 共存）。
-- **可访问性（Accessibility）**：遵循 **WCAG 2.1/2.2** 标准，验证键盘导航、屏幕阅读器语义（ARIA）、色彩对比度与残障 Persona 场景。
-
 ---
 
-# 第八部分 · AI 时代的前沿测试：测试 AI 与 AI 赋能测试
+# 第六部分 · AI 时代的前沿测试：测试 AI 与 AI 赋能测试
 
-## 23. 测试非确定性 AI / LLM 应用系统
+## 17. 测试非确定性 AI / LLM 应用系统
 
 传统测试假设“相同输入必得相同输出”，而大语言模型（LLM）与智能体（Agent）具有**概率非确定性、语义开放性、幻觉风险与自然语言指令注入风险**，必须引入全新评估体系：
 
@@ -476,63 +449,46 @@ sequenceDiagram
 | **无精确标准答案的一致性** | **蜕变测试（Metamorphic Testing）** | 对 Prompt 进行语义等价改写、调换选项顺序或注入无关噪声，验证模型结论保持逻辑一致 |
 | **AI 安全与 Agent 工具风险** | **自动化红队测试（LLM Red Teaming）** | 对照 **OWASP Top 10 for LLM**，用工具（如 PyRIT、Garak、Promptfoo）持续模拟：**直接/间接提示注入（Prompt Injection）**、**越狱（Jailbreak）**、**RAG 知识库投毒**、**敏感数据泄露**与 **Agent 过度授权/工具滥用** |
 
-## 24. AI 赋能传统测试工程
+## 18. AI 赋能传统测试工程
 
 - **Agentic 测试生成与 PBT**：利用编码智能体分析源码、类型签名与文档注释，自动推导不变式并生成高价值的单元测试与**属性测试（PBT）**套件。
+- **变异引导的 LLM 测试生成（Meta ACH 范式，FSE 2025）**：Meta 提出的 **ACH（Automated Compliance Hardening）** 将变异测试与 LLM 结合为闭环：① 工程师用自然语言描述关注的缺陷类别；② LLM 生成贴近真实语义的定向变异体（突破传统纯语法算子局限）并做等价性过滤；③ LLM 生成专门杀死该变异体的单元测试，保证新增测试具备确定的防回归能力。
+- **警惕 AI 指标套利（Metric Gaming）**：若由同一模型既生成变异体又生成测试，测试极易对人工变异体过拟合；更关键的是，**若被测代码本身一开始就是错的，再高的变异得分也只是在固化错误现状**。规格与预言机的定义权必须牢牢掌握在工程师与独立契约手中。
 - **智能自愈与维护**：UI 自动化中基于语义与 DOM 结构特征实现定位器自愈，降低界面微调带来的脚本维护成本。
 - **自动失败分析（AFA）的现代演进**：微软早在 2009 年提出的 AFA（自动日志聚类与失败归因）在现代已演进为结合 ML/LLM 的**智能 CI 失败归因**——自动区分真实产品回归、环境抖动与已知 Flaky Test，直接定位疑似引入缺陷的 Git Commit。
 
 ---
 
-# 第九部分 · 收口：质量文化、客户反馈与组织演进
-
-## 25. 质量内建、技术债与客户反馈闭环
-
-- **质量无法被“测试进去”**：测试本质是信息收集与风险雷达，真正的质量由架构设计、代码实现与工程纪律决定。
-- **技术债与质量里程碑（MQ）**：积压的缺陷、脆弱的自动化脚本与腐化的代码都在产生高额复利；需通过周期性的质量里程碑（Quality Milestone）或固定迭代配额主动偿债。
-- **发布后的客户反馈闭环**：
-  - **Dogfooding（吃自己的狗粮）**：团队内部率先在真实日常工作中使用未发布版本，用最痛的切身体验倒逼质量提升。
-  - **自动化崩溃上报与分桶（如微软 WER / Sentry）**：将海量线上崩溃按调用栈自动归类到“桶（Buckets）”，按影响用户频次排序，优先修复 Top 桶即可解决绝大多数线上痛点。
-  - **主动反馈渠道（如 Send a Smile / NPS / 埋点遥测）**：把线上真实行为数据反哺回测试设计与优先级排序。
-
-## 26. 现代测试组织演进：从独立 QA 到质量工程（QE）
-
-- **微软的组织演进（历史坐标）**：
-  - **传统 SDET 时代**（*How We Test Software at Microsoft* 记录的时期）：SDE（开发）与 SDET（测试开发）双轨并行，构建了极强的自动化工具与测试基础设施，但在向云计算与高频持续交付转型时，角色墙导致交接摩擦与瓶颈。
-  - **Combined Engineering（融合工程）时代**：微软将 SDET 合并进统一的软件工程师（SWE）角色，要求**谁写代码谁对端到端质量与线上运行负责**；原资深测试专家则转型为专注可测试性架构、CI/CD 质量平台、可靠性工程（SRE）与质量赋能的架构师。
-- **质量文化四支柱**：① **全员质量所有权（Whole-Team Quality）**；② **数据与事实驱动**（坚决反对 **HiPPO**——最高薪者的主观意见）；③ **预先设定并敬畏退出标准（Exit Criteria / Bug Bar）**；④ **PDCA 持续改进循环**（Plan → Do → Check → Act）。
-
 ---
 
-# 附录 · 核心术语、公式与技术速查表
+## 核心参考文献与工具索引
 
-| 术语 / 缩写 | 核心定义或公式 | 所属层级 |
-|---|---|---|
-| **Fault / Error / Failure** | 静态代码缺陷 → 运行时内部错误状态 → 外部可见失效 | 基础认知 |
-| **RIPR 模型** | Reachability（到达）→ Infection（感染）→ Propagation（传播）→ Revealability（揭示） | 核心主线 |
-| **Testability** | 可测试性 = 可控制性（Controllability）+ 可观测性（Observability） | 测试依据 |
-| **Test Doubles** | 五大测试替身：Dummy / Stub / Spy / Mock / Fake | 工程实现 |
-| **ECP / BVA / Pairwise** | 等价类划分 / 边界值分析 / 成对组合（$\ge \max B_i \cdot \max B_j$） | 黑盒设计 |
-| **Domain Analysis (1×1)** | 闭边界 on 在域内、off 在域外；开边界 on 在域外、off 在域内；每条件测 1 on + 1 off | 黑盒设计 |
-| **圈复杂度（McCabe）** | $C = E - N + 2$（二元判定时 $C = \text{判定数} + 1$），即最小基本路径数 | 白盒图覆盖 |
-| **CACC / RACC / MC/DC** | 主动子句独立决定谓词真值翻转；RACC 对应航空安全标准 Unique-Cause MC/DC | 白盒逻辑覆盖 |
-| **Mutation Score** | 变异分数 = 杀死变异体数 / (总变异体数 − 等价变异体数)，测试集强度的“金标准” | 白盒变异测试 |
-| **PBT（属性测试）** | 验证对任意生成输入均成立的数学不变式，失败时自动收缩（Shrinking）出最简反例 | 高阶设计 |
-| **Test Oracle / 蜕变测试** | 判定实际输出对错的机制 / 通过变换输入验证多次输出间的必然关系 | 测试预言 |
-| **SBTM（Timebox + Charter）** | 60–120 分钟时间盒 + 任务章程管理探索式测试 | 探索式测试 |
-| **SEARCH 框架** | 微软自动化测试六段结构：Setup / Execution / Analysis / Reporting / Cleanup / Help | 测试自动化 |
-| **Bug Bar / Triage** | 事前约定的缺陷发布红线标准 / 三方（PM+Dev+Test）缺陷评审分级 | 工程治理 |
-| **Flaky Tests** | 代码未改却时过时挂的不稳定测试；靠隔离区、去硬等待、沙箱环境治理 | CI/CD 治理 |
-| **CDC 契约测试** | 消费者驱动契约测试（如 Pact），独立秒级验证微服务间 API 兼容性 | 现代架构测试 |
-| **Chaos Engineering** | 混沌工程：在受控爆炸半径内注入生产故障，验证系统稳态与容错自愈能力 | 右移与韧性 |
-| **ISO/IEC 25010:2023** | 现代软件/系统质量 9 大特性模型（新增兼容性、信息安全 Security、安全保障 Safety） | 非功能质量 |
-| **LLM-as-a-Judge / Red Teaming** | 裁判模型自动化评测非确定性 AI 输出 / 模拟提示注入与越狱的对抗安全测试 | AI 时代测试 |
-| **Combined Engineering** | 微软融合工程模式：打破 Dev/Test 角色墙，全员对端到端质量与线上运行负责 | 质量文化与组织 |
+- Laura Inozemtseva & Reid Holmes (2014), [Coverage Is Not Strongly Correlated with Test Suite Effectiveness (ICSE 2014)](https://www.cs.ubc.ca/~rtholmes/papers/icse_2014_inozemtseva.pdf)
+- Jeffrey M. Voas (1992), [PIE: A Dynamic Failure-Based Technique (IEEE TSE)](https://www.computer.org/csdl/journal/ts/1992/08/e0717/13rRUxDqSa2)
+- Richard A. DeMillo, Richard J. Lipton & Frederick G. Sayward (1978), [Hints on Test Data Selection: Help for the Practicing Programmer (IEEE Computer)](https://www.computer.org/csdl/magazine/co/1978/04/01646911/13rRUILLkyp)
+- A. Jefferson Offutt (1992), [Investigations of the Software Testing Coupling Effect (ACM TOSEM)](https://mutationtesting.uni.lu/search_paper.php?func=2&pid=Offutt92)
+- René Just et al. (2014), [Are Mutants a Valid Substitute for Real Faults in Software Testing? (ACM FSE 2014)](https://homes.cs.washington.edu/~rjust/publ/mutants_real_faults_fse_2014.pdf)
+- Yue Jia & Mark Harman (2009/2010), [Higher Order Mutation Testing](https://www.semanticscholar.org/paper/Higher-Order-Mutation-Testing-Jia-Harman/c03829bdd1a6e45113092384bf0fa05a064ca54a) & [A Manifesto for Higher Order Mutation Testing](https://www.researchgate.net/publication/220719981_A_Manifesto_for_Higher_Order_Mutation_Testing)
+- Paul Ammann, Marcio E. Delamaro & Jeff Offutt (2014), [Establishing Theoretical Minimal Sets of Mutants (ICST 2014)](https://scispace.com/pdf/establishing-theoretical-minimal-sets-of-mutants-5b2nrthl4k.pdf)
+- William E. Howden (1982), [Weak Mutation Testing and Completeness of Test Sets (IEEE TSE)](https://mutationtesting.uni.lu/search_paper.php?func=2&pid=Howden82)
+- A. Jefferson Offutt et al. (1996), [An Experimental Determination of Sufficient Mutant Operators (ACM TOSEM)](https://www.researchgate.net/publication/2349005_An_experimental_determination_of_sufficient_mutant_operators)
+- Goran Petrovic & Marko Ivankovic (2018), [State of Mutation Testing at Google (ICSE-SEIP 2018)](https://research.google/pubs/state-of-mutation-testing-at-google/)
+- Goran Petrovic, Marko Ivankovic, Gordon Fraser & René Just (2021), [Practical Mutation Testing at Scale: A view from Google (IEEE TSE 2021)](https://homes.cs.washington.edu/~rjust/publ/practical_mutation_testing_tse_2021.pdf)
+- Christopher Foster, Mark Harman et al. (2025), [Mutation-Guided LLM-based Test Generation at Meta (arXiv:2501.12862)](https://arxiv.org/abs/2501.12862) & [Meta Engineering Blog](https://engineering.fb.com/2025/02/05/security/revolutionizing-software-testing-llm-powered-bug-catchers-meta-ach/)
+- Ian Robinson / Martin Fowler (2006), [Consumer-Driven Contracts: A Service Evolution Pattern](https://martinfowler.com/articles/consumerDrivenContracts.html)
+- Microsoft Open Source, [Consumer-Driven Contract Testing (CDC) Playbook](https://microsoft.github.io/code-with-engineering-playbook/automated-testing/cdc-testing/)
+- Pact Official Documentation, [Pact Introduction](https://docs.pact.io/) & [Writing Consumer Tests](https://docs.pact.io/consumer)
+- Rust Mutation Testing Tool, [cargo-mutants](https://mutants.rs/)
+- Philip B. Crosby (1979), *Quality is Free: The Art of Making Quality Certain*（《质量免费》）
+
+---
 
 ---
 
 ## 相关文档
 
+- 《[质量工程与管理体系](quality-engineering-and-management.md)》— 本系列下篇：左移/右移工程治理、Bug Bar/Triage、ISO/IEC 25010:2023 非功能测试、Combined Engineering 组织演进与《质量免费》管理哲学。
 - 《[软件设计原则](../software-engineering/software-design-principles.md)》与《[软件设计模式](../software-engineering/software-design-patterns.md)》— 良好的模块化、依赖倒置与解耦设计是提升软件可测试性（Controllability & Observability）的前提。
 - 《[LLVM编译器分析](../../03-toolchain-debuggers/llvm/llvm-compiler-analysis.md)》— 编译器 IR/MIR 验证与静态分析实践。
+- 《[程序性能剖析与动态诊断](../../03-toolchain-debuggers/debuggers/performance-profiling-and-dynamic-diagnostics.md)》— llvm-cov 源码级分支覆盖率、四大 Sanitizer 插桩与 libFuzzer 覆盖率引导模糊测试实证。
 - 《[TeleDAP解析](../../03-toolchain-debuggers/debuggers/teledap.md)》与《[probe-rs解析](../../03-toolchain-debuggers/debuggers/probe-rs.md)》— 真实工程中测试金字塔、Mock/FakeProbe、契约测试与 HIL 硬件在环测试的落地案例。
