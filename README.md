@@ -99,7 +99,7 @@ _前端、后端、高并发架构、软件工程与项目管理_
 
 #### 软件测试
 
-- [软件测试设计与自动化](02-application-development/software-testing/software-testing-design-and-automation.md) — 软件测试与质量工程系列上篇：RIPR/PIE 模型与覆盖率谬误、测试分层与五大替身、四类数学结构与覆盖准则（ECP/BVA/Pairwise/域分析/CFG/CACC-MC/DC）、变异测试与耦合效应/HOM、MBT/SBTM/PBT/Fuzzing、测试预言与蜕变测试、SEARCH 自动化、CI 门禁与 Flaky 治理、契约测试（CDC/Schema/ABI/Expand-and-Contract）、混沌工程及 AI/LLM 评测与 Meta ACH
+- [软件测试设计与自动化](02-application-development/software-testing/software-testing-design-and-automation.md) — 软件测试与质量工程系列上篇：RIPR/PIE 模型与覆盖率谬误、测试分层与五大替身、四类数学结构与覆盖准则（ECP/BVA/Pairwise/域分析/CFG/CACC-MC/DC）、变异测试与耦合效应/HOM、MBT/SBTM/PBT/Fuzzing、测试预言与蜕变测试、SEARCH 自动化、CI 门禁与 Flaky 治理、契约测试（CDC/Schema/ABI/Expand-and-Contract）、混沌工程、AI/LLM 评测与 Meta ACH，以及形式化方法与模型检验（TLA+/PlusCal、Safety 与 Liveness、Kani BMC 与五层纵深防御）
 - [质量工程与管理体系](02-application-development/software-testing/quality-engineering-and-management.md) — 软件测试与质量工程系列下篇：左移/右移全生命周期、测试计划与 Bug Bar/Triage、演进式回归、ISO/IEC 25010:2023 质量模型与非功能测试实战、质量内建/技术债/WER、SDET → Combined Engineering 组织演进、克劳士比《质量免费》（四项基本原则/成熟度方格/COQ/14 步落地）与全系列术语速查表
 
 #### 项目管理

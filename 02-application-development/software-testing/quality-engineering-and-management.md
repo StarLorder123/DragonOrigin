@@ -203,6 +203,8 @@ stateDiagram-v2
 | **LLM-as-a-Judge / Meta ACH** | 裁判模型自动化评测非确定性 AI 输出 / 变异引导的 LLM 语义测试生成闭环 | AI 时代测试 |
 | **Combined Engineering** | 微软融合工程模式：打破 Dev/Test 角色墙，全员对端到端质量与线上运行负责 | 质量文化与组织 |
 | **COQ / POC / PONC / DIRFT** | 质量成本 = 符合要求代价（预防/测试）+ 不符合要求代价（返工/浪费）；坚持第一次就把事情做对 | 质量管理哲学 |
+| **Model Checking / TLA+ / Safety & Liveness** | 算法级穷举可达状态空间；Safety（坏事永不发生，有限前缀证伪）+ Liveness（好事终将发生，需公平性假设） | 形式化方法 |
+| **BMC / Kani（CBMC）** | 代码级有界模型检验：将真实 Rust/C 源码转为 SAT/SMT 约束，穷举 `unsafe`/溢出/越界反例 | 形式化代码验证 |
 
 ---
 
