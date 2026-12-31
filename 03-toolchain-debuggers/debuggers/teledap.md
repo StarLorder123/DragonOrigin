@@ -2,7 +2,7 @@
 
 AI 客户端只会做一件事：发一次工具调用，等一个结果。调试器要求的却是另一套时序——先握手，再配置，运行中随时可能停住，停住之后才有栈帧和变量。两端之间隔着的不是一层 API，而是三种不匹配：传输格式、会话状态、抽象层次。TeleDAP 就是为这三种不匹配写的有状态适配器：它不实现调试器，也不实现 AI 客户端，只负责把 MCP 的工具调用翻译成对 CodeLLDB（DAP）或 `gdb -i dap` 的会话操作，并可选择托管 OpenOCD 进程。
 
-> 本篇由项目工作区中的《设计、测试与代码结构》《MCP-DAP 协议桥接架构》《测试方案》《测试报告》《AI Agent 集成指南》《MCP Inspector 手动测试指南》合并整理，删去重复的目录与阶段快照，保留设计理由、代码落点、测试方法与 Bug 复盘；《推广计划》与 DAP 规范快照不属于设计与测试内容，未收录。数字以 v0.1.0 工作区为准：30 个工具、221 个测试函数；README 里的 24 个工具、196 个测试是更早的阶段快照。
+> 本篇由项目工作区中的《设计、测试与代码结构》《MCP-DAP 协议桥接架构》《测试方案》《测试报告》《AI Agent 集成指南》《MCP Inspector 手动测试指南》以及《MCP 协议开发指南》（`05-mcp-protocol-development.md`）合并整理，删去重复的目录与阶段快照，保留设计理由、MCP 协议实现与工具开发指南、代码落点、测试方法与 Bug 复盘；《推广计划》与 DAP 规范快照不属于设计与测试内容，未收录。数字以 v0.1.0 工作区为准：30 个工具、221 个测试函数；README 里的 24 个工具、196 个测试是更早的阶段快照。
 
 ## 1. 三处不匹配，决定了四层结构
 
@@ -229,7 +229,7 @@ codelldb 把 `launch` 的 response 压到收到 `configurationDone` 之后才返
 
 另一种是空 body：codelldb 对 `next`、`stepIn`、`stepOut`、`pause` 返回的是 `null`，不是 `{}`。派生的 `Deserialize` 会在 `null` 上失败，于是有了自定义的 `NoResponseBody`——接受任意 JSON 值。这类「规范没写、实现如此」的差异，是桥接层最容易踩空的地方。
 
-还有一处尚未闭合：`send_request` 本身没有超时。测试用 `tokio::time::timeout` 把每个用例包住，生产代码没有；适配器不响应时，工具调用会一直等下去。这是当前最值得补的健壮性缺口（见 §8）。
+还有一处尚未闭合：`send_request` 本身没有超时。测试用 `tokio::time::timeout` 把每个用例包住，生产代码没有；适配器不响应时，工具调用会一直等下去。这是当前最值得补的健壮性缺口（见 §9）。
 
 ### 4.5 错误的两种归宿
 
@@ -320,7 +320,7 @@ BridgeError（UnknownTool / Session / InvalidParams / Json / Internal）
 
 **变量句柄缓存**解决「DAP 只给整数 `variablesReference`，AI 只认变量名」。缓存记录 `name / frame_id / scope_name / variables_reference / 类型 / 子变量数量 / 捕获时间`，查询按四级优先级：名字 + frame + scope 精确匹配 → 名字 + frame → 名字 → 模糊匹配。状态从 `Halted` 转到 `Running` 或 `Disconnected` 时整体失效，因为句柄只在停止期间有效。它不是全量索引：只有 `get_variables` 和 `assemble_context` 会填充它，只用 `evaluate` 的会话里，`search_variables` 查不到东西。
 
-**上下文快照**是 `assemble_context` 的输出：线程、每帧、每作用域、每变量（可递归）一次组装。设计上还有一套完整的领域模型 `ContextChain` / `VariableExpander`（深度、总量、指针解引用、数组上限），但当前 MCP handler 是内联构造 JSON，并没有走这套模型——这是代码结构里最明显的一处「设计与实现分叉」，详见 §8。
+**上下文快照**是 `assemble_context` 的输出：线程、每帧、每作用域、每变量（可递归）一次组装。设计上还有一套完整的领域模型 `ContextChain` / `VariableExpander`（深度、总量、指针解引用、数组上限），但当前 MCP handler 是内联构造 JSON，并没有走这套模型——这是代码结构里最明显的一处「设计与实现分叉」，详见 §9。
 
 ### 4.8 事件、审计与并发
 
@@ -410,7 +410,7 @@ teledap-main/
 
 ### 5.3 扩展点
 
-**新增一个门控工具**：`tools.rs` 加 `Tool` 与 `tool_operation` 映射 → `gating.rs` 加允许状态并登记到 `ALL_OPERATIONS` → handler 里定义 `#[derive(Deserialize)]` 的参数 DTO 并实现 `handle_*` → `registry.rs` 加 match 分支 → 如需新 DAP 命令则补 `dap-types` 与 `DapRequest` → 补 handler 单测、工具计数/唯一性测试、集成或 E2E。漏掉 `ALL_OPERATIONS` 会导致工具永远不出现在 `tools/list`，这是新增工具最常见的错误。
+**新增一个门控工具**：`tools.rs` 加 `Tool` 与 `tool_operation` 映射 → `gating.rs` 加允许状态并登记到 `ALL_OPERATIONS` → handler 里定义 `#[derive(Deserialize)]` 的参数 DTO 并实现 `handle_*` → `registry.rs` 加 match 分支 → 如需新 DAP 命令则补 `dap-types` 与 `DapRequest` → 补 handler 单测、工具计数/唯一性测试、集成或 E2E。漏掉 `ALL_OPERATIONS` 会导致工具永远不出现在 `tools/list`，这是新增工具最常见的错误（完整代码步骤见 §6.4）。
 
 **新增适配器**：`AdapterKind` 加枚举 → `start` 工具接收 `adapterPath` / `adapterArgs` → `launch` / `configuration_done` 增加行为分支（是否延迟响应）→ `initialize` 的默认 `adapterId` 加分支 → 集成测试按适配器名探测。GDB 就是这样接进来的：`target` 字段走 GDB，codelldb 仍用 `processCreateCommands`。
 
@@ -430,9 +430,279 @@ teledap-main/
 | **日志** | `tracing` 写 stderr；MCP 模式下 stdout 绝不能有日志 |
 | **占位符** | `try_recv_event` 目前是返回 `None` 的桩，新代码不要依赖它 |
 
-## 6. 测试设计
+## 6. MCP 协议实现与开发指南
 
-### 6.1 四条原则
+与 `dap-types` 的设计理念一致，TeleDAP 采用**手写最小子集（Hand-rolled Tool-Server Subset）**实现 MCP（Model Context Protocol），不引入重型第三方 MCP 框架，只保留工具服务器真正需要的协议元素。本节聚焦 MCP 侧的协议规范、类型系统、双传输实现、路由与新增工具/协议方法的实战步骤。
+
+### 6.1 协议子集、方法矩阵与代码落点
+
+| 协议元素 | 方向 | 规范 / 版本 | 说明 |
+| --- | :---: | --- | --- |
+| `initialize` | Client → Server | `2025-11-25` | 握手协商，返回 `capabilities.tools.listChanged = true` 与 `serverInfo`；支持扩展字段 `liblldbPath` |
+| `notifications/initialized` | Client → Server | JSON-RPC Notification | 客户端握手完成通知，服务端不返回响应 |
+| `tools/list` | Client → Server | MCP Tools | 按当前 `SessionState` 动态过滤，仅返回当前合法的工具列表 |
+| `tools/call` | Client → Server | MCP Tools | 按工具名路由至 `debug-bridge`，返回 `CallToolResult` |
+| `notifications/tools/list_changed` | Server → Client | MCP Notification | 会话状态变化时触发（当前在 HTTP/SSE 模式下向所有客户端广播） |
+
+> **未实现的 MCP 能力**：当前未实现 `ping`、`resources/*`、`prompts/*`、`sampling/*` 与 `roots/*`。
+
+MCP 相关代码横跨协议层、入口层与桥接层三个位置：
+
+```text
+crates/mcp-protocol/src/
+├── types.rs          # JSON-RPC 2.0 枚举、错误码、Initialize/Tool/JsonSchema/CallToolResult 类型
+├── transport.rs      # McpServer：基于 stdin/stdout 的行分隔 JSON-RPC 传输
+└── error.rs          # McpError（Io / Json / Protocol / StdinClosed）
+
+src/
+├── mcp_router.rs     # McpRouter：传输无关的 JSON-RPC 路由与握手状态管理
+├── server.rs         # MCP stdio 模式主循环、DAP 事件消费、cleanup_session
+└── http_server.rs    # axum HTTP/SSE 服务、SharedSession、状态变化广播
+
+crates/debug-bridge/src/
+├── tools.rs          # 30 个 Tool 定义（Schema）+ tool_operation() 门控映射
+├── registry.rs       # ToolRegistry：状态过滤、门控校验、Trace 埋点、Handler 分派
+├── error.rs          # BridgeError 及 to_tool_result() 错误转换
+└── handlers/         # 5 组工具处理器（lifecycle / execution / breakpoint / inspect / openocd）
+```
+
+### 6.2 消息模型与类型系统（`crates/mcp-protocol`）
+
+**入站消息判别（`IncomingMessage`）**：`McpServer::parse_incoming()` 负责把单行 JSON 解析为 `IncomingMessage`，stdio 与 HTTP/SSE 共用同一解析器：
+
+```rust
+pub enum IncomingMessage {
+    Request {
+        id: u64,
+        method: String,
+        params: Option<serde_json::Value>,
+    },
+    Notification {
+        method: String,
+        params: Option<serde_json::Value>,
+    },
+}
+```
+
+解析与判别规则：
+
+1. 必须是 JSON 对象且包含字符串类型的 `method` 字段，否则返回 `Invalid request`。
+2. `id` 为正整数（`u64`）→ `IncomingMessage::Request`。
+3. 无 `id` 字段，或 `id: null` → `IncomingMessage::Notification`（符合 JSON-RPC 2.0）。
+4. 字符串类型的 `id`（如 `"abc"`）→ **拒绝**（`only numeric (u64) ids are supported`）。
+
+**出站消息与标准错误码（`JsonRpcMessage`）**：`src/mcp_router.rs` 中的 `JsonRpcMessage` 统一封装三种出站消息：
+
+- `Response { id, result }` → `{"jsonrpc":"2.0","id":1,"result":{...}}`
+- `Error { id, code, message }` → `{"jsonrpc":"2.0","id":1|null,"error":{"code":...,"message":"..."}}`
+- `Notification { method, params }` → `{"jsonrpc":"2.0","method":"...","params":{...}}`（不含 `id`）
+
+标准 JSON-RPC 2.0 错误码常量定义于 `mcp-protocol/src/types.rs`：
+
+- `PARSE_ERROR = -32700`
+- `INVALID_REQUEST = -32600`
+- `METHOD_NOT_FOUND = -32601`
+- `INVALID_PARAMS = -32602`
+- `INTERNAL_ERROR = -32603`
+
+**握手扩展字段 `liblldbPath`**：`InitializeParams` 在标准 MCP 握手参数外支持可选的 `liblldbPath` 字段（`#[serde(default)]`）：
+
+```json
+{
+  "protocolVersion": "2025-11-25",
+  "capabilities": {},
+  "clientInfo": { "name": "Claude Desktop", "version": "1.0" },
+  "liblldbPath": "C:\\LLVM\\bin\\liblldb.dll"
+}
+```
+
+服务端在 `handle_initialize()` 中将其写入 `DebugSession`，启动 `codelldb` 时自动把其父目录前置到子进程 `PATH`，解决 Windows 下找不到 `liblldb.dll` 的问题。
+
+**Schema 构建器与工具结果封装**：
+
+- **`JsonSchema` & `PropertySchema`**：提供链式构建 API，所有外层字段通过 `#[serde(rename_all = "camelCase")]` 序列化（例如 `inputSchema`）：
+
+```rust
+JsonSchema::new_object()
+    .with_required("adapterPath", PropertySchema::string("Path to adapter binary"))
+    .with_optional("adapterKind", PropertySchema::string("Adapter type").with_enum(&["codelldb", "gdb"]))
+    .with_optional("adapterArgs", PropertySchema::array_of("Extra args", "string"))
+```
+
+- **`CallToolResult`**：
+  - `CallToolResult::success(text)`：普通文本成功结果（`is_error = false`，序列化时省略 `isError`）。
+  - `CallToolResult::success_json(&val)`：将结构体美化序列化为 JSON 字符串放入 `content[0].text`。
+  - `CallToolResult::error(msg)`：工具执行失败结果（`isError: true`）。
+
+### 6.3 双传输层与 `McpRouter` 路由实现
+
+**stdio 传输（`src/server.rs` + `mcp-protocol/src/transport.rs`）**：
+
+- **帧格式**：行分隔 JSON（每条消息单行以 `\n` 结尾），通过 `tokio::io::BufReader::read_line()` 读取，自动跳过空行。
+- **容错机制**：单行 JSON 解析失败时返回 `PARSE_ERROR (-32700)`（`id: null`），然后 `continue` 继续处理后续消息，不中断服务进程。
+- **stdout 独占铁律**：`McpServer` 独占 `stdout`，所有 `tracing` 日志必须在 `main.rs` 中定向至 `stderr`。
+- **退出清理**：当客户端关闭 `stdin`（EOF）时，依次调用 `cleanup_session()`：先优雅关闭 OpenOCD，再关闭 DAP 会话并清理子进程。
+
+**HTTP/SSE 传输（`src/http_server.rs`）**：遵循 MCP `2025-03-26` HTTP/SSE 传输约定，基于 `axum` 实现，支持多客户端共享同一调试会话：
+
+| 端点 | 行为 |
+| --- | --- |
+| `GET /sse` | 注册新客户端并分配 UUID v4 `session_id`；首条事件推送 `event: endpoint` + `data: /message?session_id=<uuid>`；后续保持 `KeepAlive` 流式推送 `event: message` |
+| `POST /message?session_id=<uuid>` | 校验 `session_id`（不存在返回 `404`）；解析请求并交由该连接的 `McpRouter` 处理；HTTP 响应**立即返回 `202 Accepted`**，实际 JSON-RPC 响应异步推入该连接的 SSE 流 |
+
+多客户端共享与广播机制：
+
+- `SharedSession` 持有全局唯一的 `Arc<DebugSession>` 与 `Arc<RwLock<Option<OpenOcdClient>>>`，以及客户端连接表 `HashMap<String, ClientConnection>`。
+- 每个 `ClientConnection` 拥有独立的 `McpRouter`（各自完成 MCP `initialize`）和 `mpsc::UnboundedSender<String>`。
+- `spawn_state_change_broadcaster` 监听 `session.state_watcher()`，一旦状态机状态变更，通过 `broadcast_all()` 向所有活跃 SSE 客户端推送 `notifications/tools/list_changed`，并自动剔除发送失败的断开连接。
+
+**`McpRouter` 分发与握手守卫**：
+
+```text
+IncomingMessage
+  ├── Notification ──► "notifications/initialized" (记录日志) / 其他 (debug 忽略) ──► 返回 None
+  └── Request
+        ├── !initialized && method != "initialize" ──► JSON-RPC Error (-32603 "Server not initialized")
+        ├── "initialize"  ──► 设 initialized=true, 保存 liblldbPath ──► InitializeResult
+        ├── "tools/list"  ──► ToolRegistry::list_tools_for_state(state) ──► ListToolsResult
+        ├── "tools/call"  ──► ToolRegistry::dispatch(...) ──► CallToolResult
+        └── 其他方法       ──► JSON-RPC Error (-32601 METHOD_NOT_FOUND)
+```
+
+错误语义衔接（详见 §4.5）：`ToolRegistry::dispatch()` 返回 `Result<CallToolResult, BridgeError>`；`McpRouter::handle_tool_call()` 在 `Err(e)` 分支调用 `e.to_tool_result()` 转为 `isError: true` 并包装为正常的 `JsonRpcMessage::Response`，使 AI 客户端能够读取错误说明并自主纠错。`ToolRegistry::dispatch()` 内部依次执行三步管线：
+
+1. **状态门控**：查 `tools::tool_operation(name)` → 若为门控工具，校验 `ToolAvailability::is_allowed(op, state)`；失败返回包含所需状态说明的 `BridgeError::Internal`。
+2. **审计埋点**：若启用 `TraceHandle`，写入一条 `TraceSource::McpTrigger`、`TraceDirection::Inbound` 记录。
+3. **Handler 路由**：按工具名匹配到 `handlers::{lifecycle,execution,breakpoint,inspect,openocd}` 执行。
+
+### 6.4 开发实战：新增 MCP 工具与扩展协议方法
+
+#### 新增一个门控 MCP 工具（以 `read_memory` 为例，5 步流程）
+
+假设需要新增一个仅在 `Halted` 状态下可用的 `read_memory` 工具：
+
+**步骤 1：在 `crates/debug-bridge/src/tools.rs` 定义 Schema 与操作映射**
+
+在 `all_tools()` 中追加 `Tool`（属性名必须使用 **camelCase**），并在 `tool_operation(name)` 中添加映射（无状态 utility 工具返回 `None`）：
+
+```rust
+Tool {
+    name: "read_memory".into(),
+    title: "Read Memory".into(),
+    description: "Reads raw bytes from target memory at the given address.".into(),
+    input_schema: JsonSchema::new_object()
+        .with_required("memoryReference", PropertySchema::string("Hex memory address"))
+        .with_required("count", PropertySchema::integer("Number of bytes to read"))
+        .with_optional("offset", PropertySchema::integer("Optional byte offset")),
+}
+
+// tool_operation(name)
+"read_memory" => Some("read_memory"),
+```
+
+**步骤 2：在 `crates/debug-session/src/gating.rs` 注册状态门控**
+
+1. 将 `"read_memory"` 加入 `ALL_OPERATIONS` 常量数组（**漏加会导致 `tools/list` 永远过滤掉该工具**）。
+2. 在 `ToolAvailability::allowed_states()` 中声明允许状态：
+
+```rust
+"read_memory" => &[SessionState::Halted],
+```
+
+**步骤 3：在 `crates/debug-bridge/src/handlers/inspect.rs` 实现 DTO 与 Handler**
+
+定义 `#[serde(rename_all = "camelCase")]` 的参数结构体（字段名必须与步骤 1 的 Schema 严格一致）及处理函数：
+
+```rust
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadMemoryParams {
+    memory_reference: String,
+    count: u64,
+    #[serde(default)]
+    offset: Option<i64>,
+}
+
+pub async fn handle_read_memory(
+    session: &DebugSession,
+    params: serde_json::Value,
+) -> Result<CallToolResult, BridgeError> {
+    let args: ReadMemoryParams = serde_json::from_value(params).map_err(|e| {
+        BridgeError::InvalidParams {
+            tool: "read_memory".into(),
+            message: e.to_string(),
+        }
+    })?;
+    let data = session.read_memory(&args.memory_reference, args.count, args.offset).await?;
+    Ok(CallToolResult::success_json(&data)?)
+}
+```
+
+**步骤 4：在 `crates/debug-bridge/src/registry.rs` 接入路由**
+
+在 `ToolRegistry::dispatch()` 的 `match name` 中添加分支：
+
+```rust
+"read_memory" => handlers::inspect::handle_read_memory(session, params).await,
+```
+
+**步骤 5：补齐测试**
+
+1. **Handler 单测**：在 `handlers/inspect.rs` 末尾验证 `ReadMemoryParams` 的 camelCase 反序列化（必填/可选/缺失报错）。
+2. **工具与门控单测**：更新 `tools.rs` 中的工具总数断言与 `gating.rs` 的状态矩阵测试。
+3. **集成测试**：在 `crates/debug-bridge/tests/mcp_integration_test.rs` 中补充门控拒绝与真实调用验证。
+
+#### 扩展新的非工具 MCP 协议方法
+
+若需要新增非工具类的 MCP 方法（如 `ping`、`resources/list`、`prompts/list`）：
+
+1. 在 `crates/mcp-protocol/src/types.rs` 定义对应的 `Params` / `Result` 结构体（使用 `#[serde(rename_all = "camelCase")]`），并在 `ServerCapabilities` 中声明对应能力。
+2. 在 `src/mcp_router.rs` 的 `McpRouter::handle_message()` 的 `match method.as_str()` 中增加处理分支（注意是否允许在 `initialize` 之前调用，例如 `ping` 通常允许）。
+3. 在 `src/mcp_router.rs` 的 `mod tests` 中补充路由单测，同步覆盖 stdio 与 HTTP/SSE 两条传输路径。
+
+### 6.5 本地联调与高频开发陷阱
+
+**stdio 模式管道快速测试**：
+
+```bash
+printf '%s\n%s\n%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"cli","version":"1.0"}}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
+  | cargo run --quiet --
+```
+
+**HTTP/SSE 模式 `curl` 三终端测试**：
+
+```bash
+# 终端 1：启动服务
+cargo run -- --http --port 8080
+
+# 终端 2：建立 SSE 连接并获取 session_id
+curl -N http://localhost:8080/sse
+# → event: endpoint
+# → data: /message?session_id=<uuid>
+
+# 终端 3：发送 initialize 请求（HTTP 返回 202，响应出现在终端 2）
+curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1.0"}}}'
+```
+
+**高频开发陷阱排查清单**：
+
+| 陷阱 | 表现 | 正确做法 |
+| --- | --- | --- |
+| **向 stdout 打印调试输出** | AI 客户端 JSON 解析失败、连接立刻断开 | 绝不使用 `println!`，统一使用 `tracing::*!`（已绑定 `stderr`） |
+| **Schema 与 DTO 命名不一致** | AI 按 `tools/list` 传参，Handler 反序列化报 `InvalidParams` | Schema 属性名与 Rust DTO `camelCase` 字段名保持 100% 一致 |
+| **漏加 `ALL_OPERATIONS`** | 工具已写好，但 `tools/list` 永远不显示 | 新增门控工具时同步更新 `gating.rs` 的 `ALL_OPERATIONS` 与 `allowed_states` |
+| **把业务失败返回为 JSON-RPC Error** | AI 客户端将工具失败误判为服务崩溃 | Handler 统一返回 `BridgeError`，由 `McpRouter` 转为 `isError: true` |
+| **HTTP 长操作持锁** | 某客户端工具调用阻塞其他 SSE 客户端收消息 | 后续优化 `message_handler` 时，避免在持有 `shared.clients` 读锁期间 `await` 耗时工具 |
+| **忘记处理 `McpServer::read_line` 上限** | 极端超大行可能占用过多内存 | 生产加固时可为 MCP 输入行增加长度上限校验 |
+
+## 7. 测试设计
+
+### 7.1 四条原则
 
 项目的测试采用「单元为主、集成为辅、E2E 脚本做协议冒烟」的金字塔，并遵守四条原则：
 
@@ -443,7 +713,7 @@ teledap-main/
 
 > **口径要说明**：221 是测试函数数量，不是每次都实际执行的用例数。没有 codelldb 时，29 个集成测试里的大部分会 SKIP；没有 `test_debuggee` 时，`debug-bridge` 里 6 个依赖调试目标的用例还会再 SKIP；CI 的 Ubuntu 作业因为路径硬编码 `.exe`，这些用例实际上不会执行。
 
-### 6.2 测试分布
+### 7.2 测试分布
 
 | 层 | 数量 | 位置 | 依赖 |
 | --- | ---: | --- | --- |
@@ -465,7 +735,7 @@ teledap-main/
 | `openocd-client` | 5 | — | 未连接错误、状态、日志目录校验 |
 | `teledap`（根） | 16 | — | CLI 参数、JSON-RPC 路由、HTTP/SSE 握手 |
 
-### 6.3 单元测试怎么设计
+### 7.3 单元测试怎么设计
 
 **（1）把边界条件堆在编解码器上。** `dap-codec` 的 18 个测试几乎覆盖了流式解析会遇到的坏事：
 
@@ -507,7 +777,7 @@ match result {
 }
 ```
 
-### 6.4 集成测试怎么设计
+### 7.4 集成测试怎么设计
 
 环境探针 `codelldb_available()` 在三个 crate 里各复制了一份：尝试 spawn `codelldb`，成功即 kill 并返回 `true`。含义是适配器必须在 `PATH` 上，不能通过参数指定。调试目标由 `test_elf_path()` / `test_debuggee_path()` 按候选路径查找，找不到就 `SKIP`。
 
@@ -519,7 +789,7 @@ match result {
 - `debug-session`（8）：探针、完整状态机循环、`watch` 通知、非法状态拒绝、可用性一致性、上下文链组装、三种步进、程序退出处理；
 - `debug-bridge`（15）：5 个纯协议（Disconnected 工具列表、未知工具、错误状态、错误转换、结果结构）、3 个门控/utility，以及 7 个需要真实适配器的完整链路（生命周期、launch/config_done、pause、步进、函数断点、断点+检查链条）。
 
-### 6.5 E2E 与协议冒烟
+### 7.5 E2E 与协议冒烟
 
 `test_mcp_e2e.ps1` / `.sh` 不依赖测试框架，直接启动编译后的 `teledap`，按行写入 JSON-RPC 并断言响应。7 个阶段：
 
@@ -535,7 +805,7 @@ match result {
 
 脚本支持 `-SkipCodelldb`（PowerShell），环境无 codelldb 时自动跳过 P5–P7，末尾打印 PASS/FAIL/SKIP 统计；当前共 22 条断言。注意：CI 只跑 `cargo test`，没有调用这两个脚本。HTTP/SSE 没有独立 E2E 脚本，但 `http_server.rs` 的进程内握手测试已经覆盖了「SSE endpoint → POST initialize → SSE 响应」。
 
-### 6.6 执行与质量门禁
+### 7.6 执行与质量门禁
 
 | 目的 | 命令 |
 | --- | --- |
@@ -551,7 +821,7 @@ match result {
 
 CI 有三个 job：`unit-tests`（build + `--lib`，必过，不依赖外部二进制）、`integration-tests`（下载最新 codelldb 放入 PATH 后跑全量，下载失败则告警并让测试自跳过）、`lint`（fmt + clippy，必过）。局限同样明确：只在 Ubuntu 上跑，Windows 的路径分隔符、`liblldb.dll`、`.exe` 逻辑没有 CI 覆盖；codelldb 取「latest」，版本会漂移；E2E 脚本不进 CI；没有覆盖率门禁，也没有测试数量断言（所以 196 → 221 的漂移不会被发现）。
 
-### 6.7 新增测试放哪里
+### 7.7 新增测试放哪里
 
 | 改动类型 | 测试位置 | 参考现有用例 |
 | --- | --- | --- |
@@ -568,7 +838,7 @@ CI 有三个 job：`unit-tests`（build + `--lib`，必过，不依赖外部二�
 | HTTP / SSE / CLI 参数 | `src/http_server.rs`、`src/cli.rs` | `test_http_sse_initialize_handshake` |
 | 协议级冒烟 | `test_mcp_e2e.ps1` / `.sh` | 新增一个 phase + 断言 |
 
-### 6.8 覆盖盲区与优先级
+### 7.8 覆盖盲区与优先级
 
 | 优先级 | 盲区 | 建议 |
 | :---: | --- | --- |
@@ -583,7 +853,7 @@ CI 有三个 job：`unit-tests`（build + `--lib`，必过，不依赖外部二�
 | 低 | 无覆盖率门禁、E2E 未进 CI | CI 先设「覆盖率不下降」；在 unit job 后加 `test_mcp_e2e.sh -SkipCodelldb` |
 | 低 | 文档数字漂移 | CI 检查 `tools.len()` 与 README/CLAUDE 的数字，或去掉硬编码数字 |
 
-## 7. 五个 Bug 与它们教的事
+## 8. 五个 Bug 与它们教的事
 
 五个 Bug 没有一个出在算法上：两个字段名、一个时序、一个重复事件、一个缺失的 serde 标注。它们都发生在「代码看起来正确、但协议契约不成立」的地方。
 
@@ -613,7 +883,7 @@ CI 有三个 job：`unit-tests`（build + `--lib`，必过，不依赖外部二�
 
 三次断点都返回 `verified=true` 且 `hit_breakpoint_ids` 对应正确；作用域可拿到 Local / Static / Global / Registers 四个（CLI 只展开 Local，其余显示 summary）；每次检查后自动 `continue`，直到下一个断点或程序以 0 退出。这说明「状态机 → 断点 → 栈回溯 → 变量 → 继续」这条主链在真实适配器上是闭合的。
 
-## 8. 接手前要知道的张力
+## 9. 接手前要知道的张力
 
 这些不是「缺陷列表」，而是设计与实现尚未对齐的地方。它们不影响主流程，但决定了接手后的第一批工作。
 
@@ -638,9 +908,9 @@ CI 有三个 job：`unit-tests`（build + `--lib`，必过，不依赖外部二�
 
 把这些放在一起看，能得到一个比较诚实的判断：**这个项目的设计边界是清晰的，未闭合的边界也是清晰的**。分层、状态机、错误分层、审计这些骨架已经稳定；剩下的是超时、清理、领域模型接线与文档同步——都属于「补完」而不是「重做」的工作。
 
-## 9. 用它：接入、编排与排障
+## 10. 用它：接入、编排与排障
 
-### 9.1 三种驱动方式
+### 10.1 三种驱动方式
 
 Claude Desktop 的 stdio 配置：
 
@@ -666,7 +936,7 @@ curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
 
 命令行模式（人工验证）用 `--cli` 强制进入，配合 `--adapter-path` / `--adapter-kind` / `--adapter-args`、`--elf-path`、`--source-path`、`--breakpoints`。
 
-### 9.2 最小调试序列
+### 10.2 最小调试序列
 
 | 步骤 | 工具 | 关键参数 | 说明 |
 | ---: | --- | --- | --- |
@@ -684,7 +954,7 @@ curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
 
 三个容易踩的编排点：`launch` 返回成功不代表程序已启动，必须等 `configuration_done`；`pause` 只在 Running 可用，而 `get_threads` 在 Running 也可用（用于先找线程再暂停）；断点行必须指向有实际可执行语句的行，空行、`{`、纯声明行不会停。
 
-### 9.3 状态与可用操作
+### 10.3 状态与可用操作
 
 | 状态 | 可执行操作 |
 | --- | --- |
@@ -696,13 +966,13 @@ curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
 
 上表只列主要操作；utility（`get_state`、`register_*`、`search_variables`、`openocd_*`）在任何状态都可用，断点类工具在 Initialized / Running / Halted 可用。
 
-### 9.4 路径映射与嵌入式
+### 10.4 路径映射与嵌入式
 
 路径映射两种用法：`register_base_dir("C:\\projects\\myapp")` 之后直接传 `src/main.cpp`；或者 `register_path_alias("drivers/uart.c", "C:\\projects\\myapp\\hal\\stm32\\uart.c")` 做更精细的映射。响应里的路径会被反向翻译回短路径，AI 不必记住绝对路径。
 
 嵌入式场景（ARM/STM32）先用 `openocd_start` 拉起 OpenOCD（`openocdPath` + `configFiles`），再用 `start` + `launch`（`gdbRemote: "localhost:3333"`）让 codelldb 连到 GDB server，最后用 `openocd_send` 发 `reset halt`、`flash write_image ...` 等 Tcl 命令。注意 OpenOCD 与 DAP 的生命周期彼此独立，清理顺序由入口层保证：先 OpenOCD，后 DAP。
 
-### 9.5 Inspector 与排障
+### 10.5 Inspector 与排障
 
 官方 MCP Inspector 可以在浏览器里手动走完整流程（`npx @modelcontextprotocol/inspector <teledap.exe>`）。值得刻意试的三件事：**List Tools 随状态变化**（Disconnected 只有少数工具，start 之后明显变多）；**乱序调用**（Disconnected 直接 `launch` 返回 `is_error: true` 而不是 JSON-RPC 错误）；**路径映射与模糊搜索**（注册基目录后传相对路径；停下后 `search_variables` 按四级优先级命中）。底部 History 面板能看到每条原始 JSON-RPC 往返。
 
@@ -716,7 +986,7 @@ curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
 
 常见问题的答案也固定：Windows 上 `start` 报找不到 `liblldb.dll`，在 `initialize` 传 `liblldbPath`（或 CLI `--liblldb-path`）；`launch` 无响应，先调 `configuration_done`；多客户端共享会话时指定一个「主控」做生命周期操作，其余只观察；HTTP/SSE 不要暴露公网，需要远程时前置反向代理并加 mTLS 或 API key。
 
-## 10. 术语
+## 11. 术语
 
 | 术语 | 含义 |
 | --- | --- |
@@ -744,4 +1014,4 @@ curl -X POST "http://localhost:8080/message?session_id=<uuid>" \
 - [RPC协议](../../02-application-development/backend-architecture/rpc-protocol.md) — JSON-RPC 与 Protobuf/gRPC 的对照；MCP 是 JSON-RPC 2.0，DAP 是 JSON-RPC 风格的请求/响应/事件协议，两者都靠序号关联请求与响应，只是帧与生命周期不同。
 - [SSE](../../02-application-development/backend-architecture/sse.md) — HTTP/SSE 传输的单向推送模型；本篇 §4.1 的 `GET /sse` + `POST /message` 就是它在 MCP 里的具体用法。
 
-如果只读两节：先看 §4.3（状态机与门控）和 §6（测试设计）。前者解释「为什么一个无状态协议能驱动有状态调试器」，后者解释「为什么这个项目的测试重点在字段名、空 body 与管道，而不是算法」。
+如果只读两节：先看 §4.3（状态机与门控）和 §7（测试设计）。前者解释「为什么一个无状态协议能驱动有状态调试器」，后者解释「为什么这个项目的测试重点在字段名、空 body 与管道，而不是算法」；如果要参与 MCP 协议层或工具开发，直接看 §6（MCP 协议实现与开发指南）。

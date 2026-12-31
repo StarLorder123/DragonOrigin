@@ -2,6 +2,12 @@
 
 本文件按月份倒序记录 DragonOrigin 知识库的主要变更；同一主题的多次提交合并为一条，括号内为入库日期。
 
+## 2027-01
+
+### 变更
+
+- **TeleDAP 解析整合 MCP 协议实现与开发指南**（01-01）— 将源文档 `05-mcp-protocol-development.md` 整合入 `03-toolchain-debuggers/debuggers/teledap.md` 新增 §6「MCP 协议实现与开发指南」（原 §6–§10 顺延为 §7–§11，同步更新文内节引用与 `README.md` 描述）：补全手写 MCP 最小子集的方法矩阵（`initialize` `2025-11-25` / `notifications/initialized` / `tools/list` / `tools/call` / `notifications/tools/list_changed` 及未实现能力）、`IncomingMessage`/`JsonRpcMessage`/标准 JSON-RPC 2.0 错误码常量、`liblldbPath` 握手扩展、`JsonSchema`/`CallToolResult` 构建器、stdio 容错与 HTTP/SSE（`2025-03-26`）`SharedSession`/`ClientConnection` 多客户端广播机制、`McpRouter` 握手守卫与 `ToolRegistry::dispatch()` 三步管线、以 `read_memory` 为例的新增门控工具 5 步代码实战、扩展非工具协议方法 3 步流程，以及 stdio/HTTP 联调命令与 6 条高频开发陷阱排查清单
+
 ## 2026-12
 
 ### 新增
