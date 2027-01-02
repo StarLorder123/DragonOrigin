@@ -1,6 +1,6 @@
 # DragonOrigin 知识库
 
-个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **69 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
+个人技术知识库，以 Markdown 笔记记录编程语言、应用开发、工具链与调试器、计算机基础、人工智能与数据等方向的学习内容。共 **71 篇**笔记，按「领域 → 小类」两级目录组织。笔记正文为中文，目录名、文件名与标题为英文。
 
 ## 目录结构
 
@@ -23,11 +23,11 @@ DragonOrigin/
 - **应用开发**：React、Vue、Webpack、gulp、Electron、Markdown 编辑器、Web Shell、高并发/高可用/高性能、RPC 与 Protobuf、SSE、软件设计原则与模式、软件测试与质量工程、项目管理与敏捷开发
 - **工具链与调试器**：VSCode 源码解析、调试器（JTAG、Arm 与 RISC-V 外部调试、RISC-V 架构与实验实践、Armv7-M 指令集、Trace 与 ETM 事件映射、嵌入式 IDE 可观测性、DWARF 5 调试信息与实践、程序性能剖析与动态诊断、LLDB、CodeLLDB、TeleDAP、probe-rs）、编译原理、LLVM（含程序链接、装载与运行时 ABI）
 - **计算机基础与系统**：操作系统、计算机网络、Linux、Docker、网络安全
-- **人工智能与数据**：NLP 与大模型实践、Word2Vec、Transformer、数据仓库与知识发现
+- **人工智能与数据**：NLP 与大模型实践、MCP 协议开发、Word2Vec、Transformer、数据仓库与知识发现
 
 ## 笔记索引
 
-> 共 69 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
+> 共 71 篇，按 5 个领域、22 个小类组织；各小类内按由浅入深排列。
 
 ### 编程语言
 
@@ -47,6 +47,7 @@ _语言基础、运行时与工程实践_
 - [Rust基础](01-programming-languages/rust/rust-basics.md) — 环境搭建、变量绑定与所有权
 - [Rust进阶](01-programming-languages/rust/rust-advanced.md) — 多线程 Web 服务器、线程池与文件检索
 - [RustExample](01-programming-languages/rust/rust-examples.md) — 语言特性综合示例
+- [Rust仿射类型与资源泄漏](01-programming-languages/rust/rust-affine-types-and-resource-leaks.md) — 子结构类型系统中的仿射类型与线性类型权衡、`Drop` 泄漏边界、零成本 Typestate 与 `unsafe` DMA 安全实践
 
 #### Go
 
@@ -135,7 +136,7 @@ _VSCode 源码、调试器、编译原理与 LLVM 工具链_
 - [RISC-V外部调试](03-toolchain-debuggers/debuggers/risc-v/risc-v-external-debugging.md) — JTAG/DMI/hart 三层地址、两次 DR 扫描取一笔 DMI 读、抽象命令与 `abstractcs.busy` 的等待规则、SBA 与 Program Buffer 的访存发起方式，以及从擦除到校验的 Flash 烧录路径
 - [RISC-V架构与实验实践](03-toolchain-debuggers/debuggers/risc-v/risc-v-architecture-and-lab-practice.md) — 基于 LLVM 23 交叉工具链与 Python 白盒虚拟 SoC 模拟器（RV32IMAC + Zicsr + M/S/U + Sv32 + CLINT/UART + DM v0.13 + L1D/BHT），通过 8 大实验套（Suite A–H）23 项实测用例贯通指令编码与扩展、链接器松弛、特权与 Trap 委托、Sv32 虚存、RVWMO 并发、抢占调度、外部调试及缓存/无分支/`Zba`/`Zbb`/`RVV 1.0`/`minstret` 性能优化
 - [probe-rs解析](03-toolchain-debuggers/debuggers/probe-rs.md) — 五部分 16 章及 6 节完整附录，对照 `probe-rs` 源码（`v0.32.0` / `6e960bd9a`）全面核验：项目定位、六层架构与五个核心抽象、attach/flash/run 三条数据流、12 个内置探针 + 3 个插件探针能力矩阵（含 SWO/cJTAG/TCP 选择器现状）、SWD/JTAG 两层协议栈与 `HandleBlock` 批处理、ARM DP/AP（ADIv5/v6 与 `MemoryAp` epoch 缓存）/CoreSight、RISC-V DTM/DM/`CacheSync`、Xtensa XDM 与指令编码器、Vendor 注册表调试序列、YAML 目标 schema 与 bincode v2 内嵌、Registry 与 `target-gen`、烧录流水线与 FLM RAM 布局/`CompareChain`/`BlankCheck`/host-side flashing、Probe→Session→Core 所有权与多核/CoreDump、RTT 协议与半主机安全加固/`embedded-test`、DAP/GDB server（RPC 侧 `CoreDebugState`/SVD/`probe-rs-debug`）、ITM/SWO/TMC 与 flat/callstack profile/benchmark/trace、multicall CLI 与配置/日志/报告、postcard-rpc 69 个 endpoint 与传输/鉴权/`ProbeBroker`/上传缓存、espressif/linux/zephyr/meta/mi 五个插件、测试/HIL/CI/发布链、与 OpenOCD 对比及 RTT 风险与落地路径；附录涵盖 crate 清单、21+2 CLI 速查、探针与 278 族目标支持矩阵、RTT 协议与配置速查、关键源码索引及版本基线
-- [TeleDAP解析](03-toolchain-debuggers/debuggers/teledap.md) — MCP↔DAP 有状态桥接：按协议/领域/桥接/入口四层切分与 14 个设计取舍，四种传输、30 个状态门控工具与一次上下文快照，MCP 手写最小子集（`2025-11-25` / HTTP+SSE `2025-03-26`、`IncomingMessage`/`JsonSchema`/`McpRouter` 与新增工具/方法开发实战），以及 221 个测试函数的金字塔、环境探针、契约测试与 5 个协议边界 Bug 复盘
+- [TeleDAP解析](03-toolchain-debuggers/debuggers/teledap.md) — MCP↔DAP 有状态协议适配器全景：系统与协议架构（三种运行形态、三套线协议、五状态机、三层门控与 30 个工具）、四层代码架构与并发锁模型、测试金字塔与 CI 门禁，以及 221 个 Rust 测试函数、7 阶段 E2E 与 5 个历史 Bug 回归清单
 
 #### 编译原理
 
@@ -175,6 +176,7 @@ _NLP、大模型落地与数据仓库_
 #### 人工智能与机器学习
 
 - [人工智能实践应用](05-ai-and-data/ai-machine-learning/ai-practice.md) — 大模型部署、RAG、微调与 Agent
+- [MCP协议开发指南](05-ai-and-data/ai-machine-learning/mcp-protocol-development.md) — 基于 TeleDAP 的手写 MCP 最小子集实现：`2025-11-25` 协议方法矩阵、`IncomingMessage`/`JsonSchema`/JSON-RPC 错误码、stdio 与 HTTP/SSE（`2025-03-26`）双传输、`McpRouter` 握手守卫与状态门控、新增 MCP 工具 5 步实战及联调排障
 - [词向量Word2Vec](05-ai-and-data/ai-machine-learning/word2vec.md) — CBOW 与 Skip-gram
 - [Transformer模型与Attention机制](05-ai-and-data/ai-machine-learning/transformer-and-attention.md) — 自注意力与多头注意力
 - [jieba与snownlp](05-ai-and-data/ai-machine-learning/jieba-and-snownlp.md) — 中文分词、关键词提取与情感分析

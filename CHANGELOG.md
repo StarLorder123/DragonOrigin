@@ -4,9 +4,14 @@
 
 ## 2027-01
 
+### 新增
+
+- **Rust 仿射类型与资源泄漏**（01-01）— 新增 `01-programming-languages/rust/rust-affine-types-and-resource-leaks.md`：从子结构类型系统视角解析 Rust 仿射类型（禁止缩约、保留弱化）如何零 GC 保证内存安全却不防资源泄漏、放弃严格线性类型的工程权衡，以及嵌入式与系统编程中的零成本 Typestate 与 `unsafe` DMA 避坑边界；`README.md` 与 `AGENTS.md` 计数同步更新为 71 篇
+- **MCP 协议开发指南**（01-01）— 新增 `05-ai-and-data/ai-machine-learning/mcp-protocol-development.md`（整理自 TeleDAP `05-mcp-protocol-development.md`）：系统梳理手写 MCP 最小子集的方法矩阵（`initialize` `2025-11-25` / `notifications/initialized` / `tools/list` / `tools/call` / `notifications/tools/list_changed` 及未实现能力）、`IncomingMessage`/`JsonRpcMessage`/标准 JSON-RPC 2.0 错误码常量、`liblldbPath` 握手扩展、`JsonSchema`/`CallToolResult` 构建器、stdio 容错与 HTTP/SSE（`2025-03-26`）`SharedSession`/`ClientConnection` 多客户端广播、`McpRouter` 握手守卫与 `ToolRegistry::dispatch()` 三步管线、以 `read_memory` 为例的新增门控工具 5 步实战、扩展非工具协议方法 3 步流程，以及 stdio/HTTP 联调命令与 6 条高频开发陷阱；与 `teledap.md`、`ai-practice.md`、`rpc-protocol.md`、`sse.md` 建立互链，`README.md` 与 `AGENTS.md` 计数同步更新为 70 篇
+
 ### 变更
 
-- **TeleDAP 解析整合 MCP 协议实现与开发指南**（01-01）— 将源文档 `05-mcp-protocol-development.md` 整合入 `03-toolchain-debuggers/debuggers/teledap.md` 新增 §6「MCP 协议实现与开发指南」（原 §6–§10 顺延为 §7–§11，同步更新文内节引用与 `README.md` 描述）：补全手写 MCP 最小子集的方法矩阵（`initialize` `2025-11-25` / `notifications/initialized` / `tools/list` / `tools/call` / `notifications/tools/list_changed` 及未实现能力）、`IncomingMessage`/`JsonRpcMessage`/标准 JSON-RPC 2.0 错误码常量、`liblldbPath` 握手扩展、`JsonSchema`/`CallToolResult` 构建器、stdio 容错与 HTTP/SSE（`2025-03-26`）`SharedSession`/`ClientConnection` 多客户端广播机制、`McpRouter` 握手守卫与 `ToolRegistry::dispatch()` 三步管线、以 `read_memory` 为例的新增门控工具 5 步代码实战、扩展非工具协议方法 3 步流程，以及 stdio/HTTP 联调命令与 6 条高频开发陷阱排查清单
+- **TeleDAP 解析按新版全景文档重构**（01-01）— 以 `docs/architecture-and-testing/` 下的 `README.md` 与 `01`–`04` 整合替换 `03-toolchain-debuggers/debuggers/teledap.md`，按「核心指标速览 → 系统与协议架构 → 开发与代码架构 → 测试方案与方法 → 测试用例清单与历史 Bug 回归」重新组织，完整收录 192 项单元测试（含 `DC-01~DC-18`、`TR-01~TR-15`）与 29 项集成测试清单、测试目标程序源码与 CI 门禁，并与 `05-ai-and-data/ai-machine-learning/mcp-protocol-development.md` 建立双向互链，`README.md` 描述同步更新
 
 ## 2026-12
 
